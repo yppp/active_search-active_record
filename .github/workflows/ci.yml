@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, prototype ]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sqlite:
+    name: SQLite (Ruby ${{ matrix.ruby }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: [ "3.3", "3.4", "4.0" ]
+    env:
+      ASAR_TEST_DB: sqlite3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native database client headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq-dev libmysqlclient-dev
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: false
+
+      - name: Install gems
+        run: bundle install --jobs 4 --retry 3
+
+      - name: Run test suite
+        run: bundle exec rake test
+
+  postgresql:
+    name: PostgreSQL 16 (Ruby ${{ matrix.ruby }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: [ "3.3", "3.4", "4.0" ]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: asar
+          POSTGRES_PASSWORD: asar_test_pw
+          POSTGRES_DB: asar_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U asar -d asar_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      ASAR_TEST_DB: postgresql
+      DATABASE_URL: postgresql://asar:asar_test_pw@127.0.0.1:5432/asar_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native database client headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq-dev libmysqlclient-dev
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: false
+
+      - name: Install gems
+        run: bundle install --jobs 4 --retry 3
+
+      - name: Run test suite
+        run: bundle exec rake test
+
+  mysql:
+    name: MySQL 8 (Ruby ${{ matrix.ruby }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: [ "3.3", "3.4", "4.0" ]
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: asar_test
+          MYSQL_USER: asar
+          MYSQL_PASSWORD: asar_test_pw
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysql -h 127.0.0.1 -u asar -pasar_test_pw -e 'SELECT 1' asar_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ASAR_TEST_DB: mysql2
+      DATABASE_URL: mysql2://asar:asar_test_pw@127.0.0.1:3306/asar_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native database client headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq-dev libmysqlclient-dev
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: false
+
+      - name: Install gems
+        run: bundle install --jobs 4 --retry 3
+
+      - name: Run test suite
+        run: bundle exec rake test

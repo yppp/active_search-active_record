@@ -1,6 +1,6 @@
 source "https://rubygems.org"
 
-gem "rails-active_search", path: "../rails-active_search-ref"
+gem "rails-active_search", ">= 0.1.0"
 gem "sqlite3", ">= 2.0"
 gem "minitest", ">= 5.0"
 
