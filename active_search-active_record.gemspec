@@ -14,10 +14,11 @@ Gem::Specification.new do |spec|
   spec.metadata["source_code_uri"] = spec.homepage
   spec.metadata["changelog_uri"]   = "#{spec.homepage}/blob/main/CHANGELOG.md"
   spec.metadata["bug_tracker_uri"] = "#{spec.homepage}/issues"
+  spec.metadata["rubygems_mfa_required"] = "true"
 
-  spec.required_ruby_version = ">= 3.2"
+  spec.required_ruby_version = ">= 3.3"
   spec.add_dependency "activerecord", ">= 8.1"
-  spec.add_dependency "rails-active_search", ">= 0.1.0"
+  spec.add_dependency "rails-active_search", ">= 0.1.0", "< 1.0"
 
   spec.files = Dir.chdir(File.expand_path(__dir__)) do
     Dir["lib/**/*", "LICENSE", "README.md", "CHANGELOG.md"].select { |path| File.file?(path) }
