@@ -10,10 +10,10 @@ class ConcurrencyTest < ActiveSearchActiveRecordTest
     if sqlite_adapter?
       @original_db_config = ActiveRecord::Base.connection_db_config.configuration_hash
       @sqlite_tmpdir = Dir.mktmpdir("asar-concurrency-sqlite")
-      sqlite_path = File.join(@sqlite_tmpdir, "concurrency.sqlite3")
+      @sqlite_path = File.join(@sqlite_tmpdir, "concurrency.sqlite3")
       ActiveRecord::Base.establish_connection(
         adapter: "sqlite3",
-        database: sqlite_path,
+        database: @sqlite_path,
         pool: 4,
         timeout: Integer(ENV.fetch("ASAR_SQLITE_TIMEOUT", 5000))
       )
@@ -111,107 +111,120 @@ class ConcurrencyTest < ActiveSearchActiveRecordTest
   test "SQLite writer retries through a 300ms write lock with a short connection timeout" do
     skip "SQLite-specific busy lock contention test" unless sqlite_adapter?
 
-    locked = Queue.new
-    holder_error = Queue.new
-    holder_thread = Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection do |connection|
-        connection.execute("BEGIN IMMEDIATE")
-        locked << connection.raw_connection.object_id
-        sleep 0.3
-        connection.execute("ROLLBACK")
+    with_sqlite_timeout(20) do
+      locked = Queue.new
+      holder_error = Queue.new
+      holder_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |connection|
+          connection.execute("BEGIN IMMEDIATE")
+          locked << connection.raw_connection.object_id
+          sleep 0.3
+          connection.execute("ROLLBACK")
+        end
+      rescue StandardError => e
+        locked << nil if locked.empty?
+        holder_error << e
       end
-    rescue StandardError => e
-      locked << nil if locked.empty?
-      holder_error << e
-    end
 
-    holder_raw_id = locked.pop
-    assert holder_error.empty?, -> { "Holder failed: #{holder_error.pop.inspect}" }
+      holder_raw_id = locked.pop
+      assert holder_error.empty?, -> { "Holder failed: #{holder_error.pop.inspect}" }
 
-    writer_raw_id = nil
-    elapsed = nil
-    ActiveRecord::Base.connection_pool.with_connection do |connection|
-      writer_raw_id = connection.raw_connection.object_id
-      previous_timeout = connection.select_value("PRAGMA busy_timeout")
-      connection.execute("PRAGMA busy_timeout = 20")
-      begin
+      writer_raw_id = nil
+      elapsed = nil
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        writer_raw_id = connection.raw_connection.object_id
         started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         ActiveSearchActiveRecord::Adapter.new.add(@index, version_document("a", 1))
         elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
-      ensure
-        connection.execute("PRAGMA busy_timeout = #{previous_timeout.to_i}")
       end
+
+      holder_thread.join
+      assert holder_error.empty?, -> { "Holder failed: #{holder_error.pop.inspect}" }
+      refute_equal holder_raw_id, writer_raw_id, "Expected distinct SQLite connections for holder and writer"
+      assert_operator elapsed, :>=, 0.25, "Expected writer to wait through the 300ms lock"
+
+      results = ActiveSearchActiveRecord::Adapter.new.search(@index, ActiveSearch::QueryContext.new(query: "versionaround1"))
+      assert_equal 1, results[:total]
+      assert_equal [ "shared-1" ], results[:results].map { |row| row[:id] }
     end
-
-    holder_thread.join
-    assert holder_error.empty?, -> { "Holder failed: #{holder_error.pop.inspect}" }
-    refute_equal holder_raw_id, writer_raw_id, "Expected distinct SQLite connections for holder and writer"
-    assert_operator elapsed, :>=, 0.25, "Expected writer to wait through the 300ms lock"
-
-    results = ActiveSearchActiveRecord::Adapter.new.search(@index, ActiveSearch::QueryContext.new(query: "versionaround1"))
-    assert_equal 1, results[:total]
-    assert_equal [ "shared-1" ], results[:results].map { |row| row[:id] }
   end
 
   test "SQLite writer raises StatementTimeout wrapping BusyException when lock exceeds budget" do
     skip "SQLite-specific busy lock contention test" unless sqlite_adapter?
 
-    locked = Queue.new
-    release = Queue.new
-    holder_error = Queue.new
-    holder_thread = Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection do |connection|
-        connection.execute("BEGIN IMMEDIATE")
-        locked << connection.raw_connection.object_id
-        release.pop(timeout: 5)
-      ensure
-        begin
-          connection.execute("ROLLBACK")
-        rescue StandardError
-          nil
+    with_sqlite_timeout(20) do
+      locked = Queue.new
+      release = Queue.new
+      holder_error = Queue.new
+      holder_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |connection|
+          connection.execute("BEGIN IMMEDIATE")
+          locked << connection.raw_connection.object_id
+          release.pop(timeout: 5)
+        ensure
+          begin
+            connection.execute("ROLLBACK")
+          rescue StandardError
+            nil
+          end
         end
+      rescue StandardError => e
+        locked << nil if locked.empty?
+        holder_error << e
       end
-    rescue StandardError => e
-      locked << nil if locked.empty?
-      holder_error << e
-    end
 
-    holder_raw_id = locked.pop
-    assert holder_error.empty?, -> { "Holder failed: #{holder_error.pop.inspect}" }
+      holder_raw_id = locked.pop
+      assert holder_error.empty?, -> { "Holder failed: #{holder_error.pop.inspect}" }
 
-    writer_raw_id = nil
-    elapsed = nil
-    error = nil
-    budget = ActiveSearchActiveRecord::Adapter::SQLITE_BUSY_RETRY_BUDGET
-    begin
-      ActiveRecord::Base.connection_pool.with_connection do |connection|
-        writer_raw_id = connection.raw_connection.object_id
-        previous_timeout = connection.select_value("PRAGMA busy_timeout")
-        connection.execute("PRAGMA busy_timeout = 20")
-        begin
+      writer_raw_id = nil
+      elapsed = nil
+      error = nil
+      budget = ActiveSearchActiveRecord::Adapter::SQLITE_BUSY_RETRY_BUDGET
+      begin
+        ActiveRecord::Base.connection_pool.with_connection do |connection|
+          writer_raw_id = connection.raw_connection.object_id
           started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           error = assert_raises(ActiveRecord::StatementTimeout) do
             ActiveSearchActiveRecord::Adapter.new.add(@index, version_document("b", 1))
           end
           elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
-        ensure
-          connection.execute("PRAGMA busy_timeout = #{previous_timeout.to_i}")
         end
+      ensure
+        release << true
+        holder_thread.join
       end
-    ensure
-      release << true
-      holder_thread.join
-    end
 
-    assert holder_error.empty?, -> { "Holder failed: #{holder_error.pop.inspect}" }
-    refute_equal holder_raw_id, writer_raw_id, "Expected distinct SQLite connections for holder and writer"
-    assert_equal "SQLite3::BusyException", error.cause&.class&.name
-    assert_operator elapsed, :>=, budget - 0.1, "Expected writer to retry until busy budget"
-    assert_operator elapsed, :<, budget + 1.0, "Expected writer to stop promptly after busy budget"
-    assert_equal 0, ActiveSearchActiveRecord::Models::Document.where(index_name: @index.index_name.to_s).count
+      assert holder_error.empty?, -> { "Holder failed: #{holder_error.pop.inspect}" }
+      refute_equal holder_raw_id, writer_raw_id, "Expected distinct SQLite connections for holder and writer"
+      assert_equal "SQLite3::BusyException", error.cause&.class&.name
+      assert_operator elapsed, :>=, budget - 0.1, "Expected writer to retry until busy budget"
+      assert_operator elapsed, :<, budget + 1.0, "Expected writer to stop promptly after busy budget"
+      assert_equal 0, ActiveSearchActiveRecord::Models::Document.where(index_name: @index.index_name.to_s).count
+    end
   end
 
   private
+
+  def with_sqlite_timeout(timeout_ms)
+    ActiveRecord::Base.connection_pool.disconnect!
+    ActiveRecord::Base.establish_connection(
+      adapter: "sqlite3",
+      database: @sqlite_path,
+      pool: 4,
+      timeout: timeout_ms
+    )
+    ActiveRecord::Base.logger = nil
+    yield
+  ensure
+    ActiveRecord::Base.connection_pool.disconnect!
+    ActiveRecord::Base.establish_connection(
+      adapter: "sqlite3",
+      database: @sqlite_path,
+      pool: 4,
+      timeout: Integer(ENV.fetch("ASAR_SQLITE_TIMEOUT", 5000))
+    )
+    ActiveRecord::Base.logger = nil
+  end
 
   def sqlite_adapter?
     ActiveRecord::Base.connection.adapter_name.match?(/sqlite/i)

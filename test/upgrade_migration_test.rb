@@ -102,7 +102,11 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
 
     assert_equal before.type, after_up.type
     assert_equal before.null, after_up.null
-    assert_equal before.limit, after_up.limit
+    if before.limit.nil?
+      assert_nil after_up.limit
+    else
+      assert_equal before.limit, after_up.limit
+    end
     if before.collation.nil?
       assert_nil after_up.collation
     else
