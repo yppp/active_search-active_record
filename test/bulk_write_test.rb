@@ -55,5 +55,23 @@ class BulkWriteTest < ActiveSearchActiveRecordTest
     ])
     assert_equal 1, ActiveSearchActiveRecord::Models::Term.find_by(term: "ruby").document_frequency
     assert_equal 2, ActiveSearchActiveRecord::Models::Posting.where(field: [ "title", "content" ]).count
+
+    # Removing the term from one field keeps document_frequency at 1.
+    @adapter.flush_batch(@index, [
+      [ :add, [ document("1", { title: "Ruby", content: "Other" }), nil ] ]
+    ])
+    assert_equal 1, ActiveSearchActiveRecord::Models::Term.find_by(term: "ruby").document_frequency
+    assert_equal 1, ActiveSearchActiveRecord::Models::Posting.where(field: [ "title", "content" ]).count
+  end
+
+  test "empty flush is a no-op and superseded add leaves no dead term row" do
+    assert_nil @adapter.flush_batch(@index, [])
+
+    @adapter.flush_batch(@index, [
+      [ :add, [ document("tmp", { title: "Ephemeral", content: "Gone" }), nil ] ],
+      [ :remove, [ "tmp", nil ] ]
+    ])
+    assert_nil ActiveSearchActiveRecord::Models::Term.find_by(term: "ephemeral")
+    assert_equal 0, ActiveSearchActiveRecord::Models::Document.count
   end
 end

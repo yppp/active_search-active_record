@@ -35,4 +35,51 @@ class TokenizerTest < ActiveSearchActiveRecordTest
   test "field length counts words plus CJK characters" do
     assert_equal 5, ActiveSearchActiveRecord::Tokenizer.field_length("Ruby 全文検索")
   end
+
+  test "tokenizes large CJK and non-CJK runs in linear time" do
+    cjk_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    cjk_tokens = ActiveSearchActiveRecord::Tokenizer.tokenize("漢" * 50_000)
+    cjk_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - cjk_started
+
+    assert_equal 99_999, cjk_tokens.length
+    assert_operator cjk_elapsed, :<, 2.0, "Expected 50k CJK chars to tokenize in <2s, took #{cjk_elapsed.round(3)}s"
+
+    emoji_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    emoji_tokens = ActiveSearchActiveRecord::Tokenizer.tokenize(("🔥" * 50_000) + "ruby")
+    emoji_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - emoji_started
+
+    assert_equal [ "ruby" ], emoji_tokens.map(&:term)
+    assert_operator emoji_elapsed, :<, 2.0, "Expected 50k emoji chars to tokenize in <2s, took #{emoji_elapsed.round(3)}s"
+  end
+
+  test "query parser preserves phrase positions, ignores empty quotes, and NFKC-normalizes prefixes" do
+    parser = ActiveSearchActiveRecord::QueryParser.new
+
+    space_phrase = parser.parse('"全文 検索"')
+    assert_equal 1, space_phrase.length
+    assert_equal %w[全文 検索], space_phrase.first.terms
+    assert_equal [ 0, 2 ], space_phrase.first.positions
+
+    mixed_phrase = parser.parse('"全文検索 ruby"')
+    assert_equal 1, mixed_phrase.length
+    assert_equal %w[全文 文検 検索 ruby], mixed_phrase.first.terms
+    assert_equal [ 0, 1, 2, 4 ], mixed_phrase.first.positions
+
+    empty_phrase = parser.parse('ruby ""')
+    assert_equal 1, empty_phrase.length
+    assert_equal [ "ruby" ], empty_phrase.first.terms
+    refute empty_phrase.first.phrase
+
+    prefix = parser.parse("ＲＵＢ*")
+    assert_equal 1, prefix.length
+    assert prefix.first.prefix
+    assert_equal [ "rub" ], prefix.first.terms
+
+    repeated = ('"alpha beta" ' * 2_000)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    parsed = parser.parse(repeated)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    assert_equal 2_000, parsed.length
+    assert_operator elapsed, :<, 1.0, "Expected 2k phrases to parse in <1s, took #{elapsed.round(3)}s"
+  end
 end

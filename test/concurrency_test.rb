@@ -184,7 +184,7 @@ class ConcurrencyTest < ActiveSearchActiveRecordTest
         ActiveRecord::Base.connection_pool.with_connection do |connection|
           writer_raw_id = connection.raw_connection.object_id
           started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          error = assert_raises(ActiveRecord::StatementTimeout) do
+          error = assert_raises(ActiveSearch::AdapterError) do
             ActiveSearchActiveRecord::Adapter.new.add(@index, version_document("b", 1))
           end
           elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
@@ -196,7 +196,8 @@ class ConcurrencyTest < ActiveSearchActiveRecordTest
 
       assert holder_error.empty?, -> { "Holder failed: #{holder_error.pop.inspect}" }
       refute_equal holder_raw_id, writer_raw_id, "Expected distinct SQLite connections for holder and writer"
-      assert_equal "SQLite3::BusyException", error.cause&.class&.name
+      assert_kind_of ActiveRecord::StatementTimeout, error.cause
+      assert_equal "SQLite3::BusyException", error.cause.cause&.class&.name
       assert_operator elapsed, :>=, budget - 0.1, "Expected writer to retry until busy budget"
       assert_operator elapsed, :<, budget + 1.0, "Expected writer to stop promptly after busy budget"
       assert_equal 0, ActiveSearchActiveRecord::Models::Document.where(index_name: @index.index_name.to_s).count

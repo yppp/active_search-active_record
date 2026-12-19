@@ -226,4 +226,227 @@ class AdapterTest < ActiveSearchActiveRecordTest
     end
     ActiveRecord::Base.connection.add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
   end
+
+  test "sort_by_relevance works alone and combined with a field sort" do
+    score_sentinel = ActiveSearch.const_get(:Score, false)
+    index_document("1", title: "Ruby", content: "Guide", account_id: 2)
+    index_document("2", title: "Ruby Ruby Ruby", content: "Guide", account_id: 1)
+    index_document("3", title: "Ruby Ruby Ruby", content: "Guide", account_id: 5)
+
+    relevance_only = search("Ruby", sort: [ score_sentinel ])
+    assert_equal 3, relevance_only[:total]
+    assert_equal "1", relevance_only[:results].last[:id]
+    assert_operator relevance_only[:results].first[:score], :>, relevance_only[:results].last[:score]
+
+    combined = search("Ruby", sort: [ score_sentinel, { account_id: :desc } ])
+    assert_equal %w[3 2 1], combined[:results].map { |row| row[:id] }
+
+    field_then_relevance = search("Ruby", sort: [ { account_id: :asc }, score_sentinel ])
+    assert_equal %w[2 1 3], field_then_relevance[:results].map { |row| row[:id] }
+  end
+
+  test "does not collide a user field named :Score with sort_by_relevance" do
+    score_index = define_index(:score_field_articles) do
+      text :title
+      integer :Score
+    end
+    score_sentinel = ActiveSearch.const_get(:Score, false)
+    @adapter.add(score_index, document(id: "1", data: { title: "Ruby", Score: 10 }, definition: score_index.definition))
+    @adapter.add(score_index, document(id: "2", data: { title: "Ruby Ruby Ruby", Score: 1 }, definition: score_index.definition))
+
+    by_user_field = @adapter.search(score_index, ActiveSearch::QueryContext.new(query: "Ruby", sort: [ { Score: :desc } ]))
+    assert_equal %w[1 2], by_user_field[:results].map { |row| row[:id] }
+
+    by_relevance = @adapter.search(score_index, ActiveSearch::QueryContext.new(query: "Ruby", sort: [ score_sentinel ]))
+    assert_equal %w[2 1], by_relevance[:results].map { |row| row[:id] }
+  end
+
+  test "multi-word CJK and mixed CJK+Latin quoted phrases preserve token positions" do
+    index_document("1", title: "全文 検索", content: "説明")
+    index_document("2", title: "全文と検索", content: "説明")
+    index_document("3", title: "全文検索 ruby rails", content: "説明")
+    index_document("4", title: "全文検索 foo ruby", content: "説明")
+
+    space_phrase = search('"全文 検索"')
+    assert_equal [ "1" ], space_phrase[:results].map { |row| row[:id] }
+
+    mixed_phrase = search('"全文検索 ruby"')
+    assert_equal [ "3" ], mixed_phrase[:results].map { |row| row[:id] }
+
+    empty_quote_and_term = search('ruby ""')
+    assert_equal %w[3 4], empty_quote_and_term[:results].map { |row| row[:id] }.sort
+  end
+
+  test "prefix queries escape LIKE wildcards and normalize NFKC" do
+    index_document("1", title: "Ruby Programming", content: "Guide")
+    index_document("2", title: "Python Guide", content: "Docs")
+
+    assert_equal 0, search("%*")[:total]
+    assert_equal 0, search("_*")[:total]
+    assert_equal 0, search("\\*")[:total]
+    assert_equal [ "1" ], search("ＲＵＢ*")[:results].map { |row| row[:id] }
+
+    # Ensure highlighting also escapes LIKE wildcards in prefix terms.
+    hl = search("%*", highlight_opts: ActiveSearch::Highlighting::Options.new(true))
+    assert_equal 0, hl[:total]
+  end
+
+  test "snippet true truncates long English and CJK fields using default size" do
+    long_english = ("alpha " * 40) + "Ruby" + (" omega" * 40)
+    long_cjk = ("あいうえお" * 40) + "検索" + ("かきくけこ" * 40)
+    index_document("1", title: "Short", content: long_english)
+    index_document("2", title: "短文", content: long_cjk)
+
+    options = ActiveSearch::Highlighting::Options.new(content: { snippet: true })
+
+    english_hl = search("Ruby", highlight_opts: options)[:results].first[:highlights][:content]
+    assert_includes english_hl, "<mark>Ruby</mark>"
+    assert_includes english_hl, ActiveSearch::Highlighting::SNIPPET_ELLIPSIS
+    assert_operator english_hl.length, :<, long_english.length
+
+    cjk_hl = search("検索", highlight_opts: options)[:results].first[:highlights][:content]
+    assert_includes cjk_hl, "<mark>検索</mark>"
+    assert_includes cjk_hl, ActiveSearch::Highlighting::SNIPPET_ELLIPSIS
+    assert_operator cjk_hl.length, :<, long_cjk.length
+  end
+
+  test "character snippets do not leave unclosed mark tags when slicing inside a match" do
+    index_document("1", title: "t", content: "aaa supercalifragilistic bbb")
+    options = ActiveSearch::Highlighting::Options.new(content: { snippet: { characters: 10 } })
+
+    fragment = search("supercalifragilistic", highlight_opts: options)[:results].first[:highlights][:content]
+    assert fragment.html_safe?
+    assert_equal 1, fragment.scan("<mark>").length
+    assert_equal 1, fragment.scan("</mark>").length
+    assert_includes fragment, "<mark>superc</mark>"
+    assert_includes fragment, ActiveSearch::Highlighting::SNIPPET_ELLIPSIS
+  end
+
+  test "highlighting strips forged markers, normalizes NFKC, merges overlaps, and respects word boundaries" do
+    index_document("1", title: "he likes the weather", content: "\uE000forged\uE001 ＲＵＢＹ 全文検索")
+    opts = ActiveSearch::Highlighting::Options.new(true)
+
+    he_hl = search("he", highlight_opts: opts)[:results].first[:highlights][:title]
+    assert_equal "<mark>he</mark> likes the weather", he_hl
+
+    ruby_hl = search("ruby", highlight_opts: opts)[:results].first[:highlights][:content]
+    refute_includes ruby_hl, "<mark>forged</mark>"
+    assert_includes ruby_hl, "forged"
+    assert_includes ruby_hl, "<mark>ＲＵＢＹ</mark>"
+
+    cjk_hl = search("全文検索", highlight_opts: opts)[:results].first[:highlights][:content]
+    assert_includes cjk_hl, "<mark>全文検索</mark>"
+    assert_equal 1, cjk_hl.scan("<mark>").length
+    assert_equal 1, cjk_hl.scan("</mark>").length
+  end
+
+  test "field-restricted scoring does not leak BM25 score from unrequested fields" do
+    index_document("1", title: "Ruby", content: "Python")
+    index_document("2", title: "Ruby", content: "Ruby " * 50)
+
+    title_only = search("Ruby", fields: [ :title ])[:results]
+    scores = title_only.to_h { |row| [ row[:id], row[:score] ] }
+    assert_in_delta scores["1"], scores["2"], 1e-9
+  end
+
+  test "missing sort values sort last on both asc and desc" do
+    index_document("1", title: "Ruby", account_id: 5)
+    index_document("2", title: "Ruby")
+    index_document("3", title: "Ruby", account_id: 1)
+
+    assert_equal %w[3 1 2], search("Ruby", sort: [ { account_id: :asc } ])[:results].map { |row| row[:id] }
+    assert_equal %w[1 3 2], search("Ruby", sort: [ { account_id: :desc } ])[:results].map { |row| row[:id] }
+  end
+
+  test "CLIENT_ERRORS and inspect_schema follow upstream adapter contract" do
+    assert_equal [ ActiveRecord::StatementInvalid, ActiveRecord::ConnectionNotEstablished ],
+      ActiveSearchActiveRecord::Adapter::CLIENT_ERRORS
+
+    found = @adapter.inspect_schema(@index)
+    assert found.found?
+
+    ActiveRecord::Base.connection.drop_table :active_search_ar_documents
+    missing = @adapter.inspect_schema(@index)
+    assert missing.missing?
+
+    assert_raises(ActiveSearch::AdapterError) { @adapter.drop_index(@index) }
+  ensure
+    unless ActiveRecord::Base.connection.data_source_exists?(:active_search_ar_documents)
+      ActiveRecord::Base.connection.create_table :active_search_ar_documents do |t|
+        t.string :index_name, null: false
+        t.string :document_id, null: false
+        t.text :fields_json
+        t.text :field_lengths_json
+        t.timestamps
+      end
+      ActiveRecord::Base.connection.add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
+    end
+  end
+
+  test "inspect_schema reports unavailable on ConnectionNotEstablished" do
+    @adapter.define_singleton_method(:observe_index) do |_index|
+      raise ActiveRecord::ConnectionNotEstablished, "lost connection"
+    end
+
+    inspection = @adapter.inspect_schema(@index)
+    assert inspection.unavailable?
+    assert_match(/lost connection/, inspection.detail)
+  ensure
+    @adapter.singleton_class.remove_method(:observe_index) if @adapter.singleton_class.method_defined?(:observe_index, false)
+  end
+
+  test "perform_drop deletes index rows cleanly inside a transaction" do
+    index_document("1", title: "Ruby", account_id: 1)
+    index_document("2", title: "Rails", account_id: 2)
+
+    @adapter.drop_index(@index)
+    assert_equal 0, ActiveSearchActiveRecord::Models::Document.where(index_name: @index.index_name.to_s).count
+    assert_equal 0, ActiveSearchActiveRecord::Models::Posting.count
+    assert_equal 0, ActiveSearchActiveRecord::Models::FieldValue.count
+    assert_equal 0, ActiveSearchActiveRecord::Models::Term.where(index_name: @index.index_name.to_s).count
+  end
+
+  test "chunked IN queries preserve exact results with small chunk size" do
+    @adapter.define_singleton_method(:query_chunk_size) { 2 }
+
+    6.times do |i|
+      index_document(i.to_s, title: "alpha beta gamma delta epsilon doc#{i}",
+        content: "ruby rails guide common", account_id: i)
+    end
+
+    # Replace and remove across multiple chunks.
+    @adapter.flush_batch(@index, [
+      [ :add, [ document(id: "0", data: { title: "alpha beta gamma delta epsilon doc0", content: "ruby rails updated", account_id: 10 }, definition: @index.definition), nil ] ],
+      [ :remove, [ "5", nil ] ]
+    ])
+
+    all_and = search("alpha beta gamma delta epsilon")
+    assert_equal 5, all_and[:total]
+
+    phrase = search('"alpha beta gamma delta"', highlight_opts: ActiveSearch::Highlighting::Options.new(true))
+    assert_equal 5, phrase[:total]
+    assert phrase[:results].all? { |row| row[:highlights][:title].include?("<mark>") }
+
+    filtered = search("ruby", conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :account_id, value: 2..10)
+    ]), sort: [ { account_id: :desc } ])
+    assert_equal %w[0 4 3 2], filtered[:results].map { |row| row[:id] }
+
+    prefix = search("doc*")
+    assert_equal 5, prefix[:total]
+  ensure
+    @adapter.singleton_class.remove_method(:query_chunk_size) if @adapter.singleton_class.method_defined?(:query_chunk_size, false)
+  end
+
+  test "upsert_documents updates updated_at when replacing a document" do
+    index_document("1", title: "Ruby", content: "First")
+    doc = ActiveSearchActiveRecord::Models::Document.find_by!(document_id: "1")
+    old_time = Time.utc(2020, 1, 1)
+    doc.update_columns(created_at: old_time, updated_at: old_time)
+
+    index_document("1", title: "Ruby", content: "Second")
+    doc.reload
+    assert_equal old_time.to_i, doc.created_at.to_i
+    assert_operator doc.updated_at, :>, old_time
+  end
 end

@@ -258,30 +258,34 @@ class CoverageTest < ActiveSearchActiveRecordTest
     @adapter.observed_schema(@index)
     ActiveRecord::Base.connection.drop_table :active_search_ar_documents
 
-    write_error = assert_raises(ActiveRecord::StatementInvalid) do
+    write_error = assert_raises(ActiveSearch::AdapterError) do
       index_document("1", title: "Ruby")
     end
-    assert_match(/active_search_ar_documents/, write_error.message)
-    assert_match(/rails generate active_search_active_record:install/, write_error.message)
+    assert_kind_of ActiveRecord::StatementInvalid, write_error.cause
+    assert_match(/active_search_ar_documents/, write_error.cause.message)
+    assert_match(/rails generate active_search_active_record:install/, write_error.cause.message)
 
-    delete_error = assert_raises(ActiveRecord::StatementInvalid) do
+    delete_error = assert_raises(ActiveSearch::AdapterError) do
       @adapter.remove(@index, "1")
     end
-    assert_match(/active_search_ar_documents/, delete_error.message)
-    assert_match(/rails generate active_search_active_record:install/, delete_error.message)
+    assert_kind_of ActiveRecord::StatementInvalid, delete_error.cause
+    assert_match(/active_search_ar_documents/, delete_error.cause.message)
+    assert_match(/rails generate active_search_active_record:install/, delete_error.cause.message)
 
-    flush_remove_error = assert_raises(ActiveRecord::StatementInvalid) do
+    flush_remove_error = assert_raises(ActiveSearch::AdapterError) do
       @adapter.flush_batch(@index, [ [ :remove, [ "1", nil ] ] ])
     end
-    assert_match(/active_search_ar_documents/, flush_remove_error.message)
-    assert_match(/rails generate active_search_active_record:install/, flush_remove_error.message)
+    assert_kind_of ActiveRecord::StatementInvalid, flush_remove_error.cause
+    assert_match(/active_search_ar_documents/, flush_remove_error.cause.message)
+    assert_match(/rails generate active_search_active_record:install/, flush_remove_error.cause.message)
 
     doc = document(id: "2", data: { title: "Ruby" }, definition: @index.definition)
-    flush_add_error = assert_raises(ActiveRecord::StatementInvalid) do
+    flush_add_error = assert_raises(ActiveSearch::AdapterError) do
       @adapter.flush_batch(@index, [ [ :add, [ doc, nil ] ] ])
     end
-    assert_match(/active_search_ar_documents/, flush_add_error.message)
-    assert_match(/rails generate active_search_active_record:install/, flush_add_error.message)
+    assert_kind_of ActiveRecord::StatementInvalid, flush_add_error.cause
+    assert_match(/active_search_ar_documents/, flush_add_error.cause.message)
+    assert_match(/rails generate active_search_active_record:install/, flush_add_error.cause.message)
   ensure
     ActiveRecord::Base.connection.create_table :active_search_ar_documents do |t|
       t.string :index_name, null: false
@@ -327,9 +331,10 @@ class CoverageTest < ActiveSearchActiveRecordTest
       raise ActiveRecord::Deadlocked, "deadlock"
     end
 
-    assert_raises(ActiveRecord::Deadlocked) do
+    error = assert_raises(ActiveSearch::AdapterError) do
       index_document("1", title: "Broken", content: "Nope")
     end
+    assert_kind_of ActiveRecord::Deadlocked, error.cause
 
     assert_equal ActiveSearchActiveRecord::Adapter::MAX_WRITE_RETRIES + 1, attempts
     assert_equal [ "1" ], search_ids("Keep")
@@ -367,9 +372,10 @@ class CoverageTest < ActiveSearchActiveRecordTest
       raise ActiveRecord::StatementTimeout, "query timeout"
     end
 
-    assert_raises(ActiveRecord::StatementTimeout) do
+    error = assert_raises(ActiveSearch::AdapterError) do
       index_document("1", title: "Broken", content: "Nope")
     end
+    assert_kind_of ActiveRecord::StatementTimeout, error.cause
     assert_equal 1, generic_attempts
   ensure
     @adapter.singleton_class.remove_method(:replace_documents) if @adapter.singleton_class.method_defined?(:replace_documents, false)
