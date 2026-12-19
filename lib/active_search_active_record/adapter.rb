@@ -18,6 +18,11 @@ module ActiveSearchActiveRecord
     ].freeze
 
     INSERT_CHUNK_SIZE = 500
+    MAX_WRITE_RETRIES = 3
+    CONCURRENCY_ERRORS = [
+      ActiveRecord::RecordNotUnique,
+      ActiveRecord::Deadlocked
+    ].freeze
 
     def ping
       connection = ActiveRecord::Base.connection
@@ -77,7 +82,7 @@ module ActiveSearchActiveRecord
 
     def write(index, document, routing: nil)
       index_name = index.index_name.to_s
-      Models::Document.transaction do
+      with_write_retry do
         remove_documents(index_name, [ document.id.to_s ])
         replace_documents(index_name, [ document ])
       end
@@ -86,13 +91,13 @@ module ActiveSearchActiveRecord
 
     def delete(index, id, routing: nil)
       index_name = index.index_name.to_s
-      Models::Document.transaction { remove_documents(index_name, [ id.to_s ]) }
+      with_write_retry { remove_documents(index_name, [ id.to_s ]) }
       invalidate_field_length_cache(index_name)
     end
 
     def flush(index, operations, **options)
       index_name = index.index_name.to_s
-      Models::Document.transaction do
+      with_write_retry do
         final_documents = {}
         touched_terms = Set.new
         removed_ids = Set.new
@@ -115,6 +120,20 @@ module ActiveSearchActiveRecord
         replace_documents(index_name, final_documents.values, preserve_terms: touched_terms)
       end
       invalidate_field_length_cache(index_name)
+    end
+
+    def with_write_retry(max_retries: MAX_WRITE_RETRIES)
+      attempts = 0
+      begin
+        attempts += 1
+        Models::Document.transaction(requires_new: true) do
+          yield
+        end
+      rescue *CONCURRENCY_ERRORS
+        raise if attempts > max_retries
+
+        retry
+      end
     end
 
     def replace_documents(index_name, documents, preserve_terms: Set.new)
@@ -165,7 +184,7 @@ module ActiveSearchActiveRecord
       ids = document_ids.map(&:to_s).uniq
       return if ids.empty?
 
-      rows = Models::Document.where(index_name: index_name, document_id: ids).pluck(:id, :document_id)
+      rows = Models::Document.where(index_name: index_name, document_id: ids).order(:id).lock.pluck(:id, :document_id)
       return if rows.empty?
 
       row_ids = rows.map(&:first)

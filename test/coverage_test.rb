@@ -238,4 +238,49 @@ class CoverageTest < ActiveSearchActiveRecordTest
     end
     ActiveRecord::Base.connection.add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
   end
+
+  test "write retries on RecordNotUnique inside a savepoint and succeeds" do
+    index_document("1", title: "Old", content: "One")
+    original = @adapter.method(:replace_documents)
+    attempts = 0
+    @adapter.define_singleton_method(:replace_documents) do |*args, **kwargs|
+      attempts += 1
+      if attempts == 1
+        original.call(*args, **kwargs)
+        raise ActiveRecord::RecordNotUnique, "duplicate posting"
+      end
+      original.call(*args, **kwargs)
+    end
+
+    ActiveRecord::Base.transaction do
+      index_document("1", title: "New", content: "Two")
+    end
+
+    assert_equal 2, attempts
+    assert_equal 0, search("Old")[:total]
+    assert_equal [ "1" ], search_ids("New")
+    assert_equal 0, ActiveSearchActiveRecord::Models::Term.find_by(term: "old").document_frequency
+    assert_equal 1, ActiveSearchActiveRecord::Models::Term.find_by(term: "new").document_frequency
+  ensure
+    @adapter.singleton_class.remove_method(:replace_documents) if @adapter.singleton_class.method_defined?(:replace_documents, false)
+  end
+
+  test "write stops retrying on Deadlocked after the retry limit and preserves existing rows" do
+    index_document("1", title: "Keep", content: "Safe")
+    attempts = 0
+    @adapter.define_singleton_method(:replace_documents) do |*_args, **_kwargs|
+      attempts += 1
+      raise ActiveRecord::Deadlocked, "deadlock"
+    end
+
+    assert_raises(ActiveRecord::Deadlocked) do
+      index_document("1", title: "Broken", content: "Nope")
+    end
+
+    assert_equal ActiveSearchActiveRecord::Adapter::MAX_WRITE_RETRIES + 1, attempts
+    assert_equal [ "1" ], search_ids("Keep")
+    assert_equal 0, search("Broken")[:total]
+  ensure
+    @adapter.singleton_class.remove_method(:replace_documents) if @adapter.singleton_class.method_defined?(:replace_documents, false)
+  end
 end
