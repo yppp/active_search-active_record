@@ -34,4 +34,25 @@ class DummyIntegrationTest < ActiveSupport::TestCase
     generated = Dir[File.join(ROOT, "db", "migrate", "*_create_active_search_active_record_tables.rb")]
     (generated - Array(existing)).each { |path| FileUtils.rm_f(path) }
   end
+
+  test "upgrade generator writes an idempotent MySQL collation migration in a real Rails app" do
+    existing = Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")]
+    output, status = Open3.capture2e(
+      { "RAILS_ENV" => "test" },
+      RbConfig.ruby, File.join(ROOT, "bin", "rails"), "generate",
+      "active_search_active_record:upgrade", "--force",
+      chdir: ROOT
+    )
+
+    assert status.success?, output
+    migration = Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")].last
+    assert migration, output
+    content = File.read(migration)
+    assert_match(/class UseUtf8mb4BinCollationForActiveSearchArTerms/, content)
+    assert_match(/utf8mb4_bin/, content)
+    assert_match(/change_column :active_search_ar_terms, :term, :string/, content)
+  ensure
+    generated = Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")]
+    (generated - Array(existing)).each { |path| FileUtils.rm_f(path) }
+  end
 end

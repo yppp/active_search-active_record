@@ -348,7 +348,8 @@ class CoverageTest < ActiveSearchActiveRecordTest
 
     @adapter.define_singleton_method(:replace_documents) do |*args, **kwargs|
       attempts += 1
-      if attempts == 1
+      # Exceed MAX_WRITE_RETRIES to confirm the SQLite busy budget is separate.
+      if attempts <= ActiveSearchActiveRecord::Adapter::MAX_WRITE_RETRIES + 2
         err = ActiveRecord::StatementTimeout.new("SQLite3::BusyException: database is locked")
         err.define_singleton_method(:cause) { busy_cause }
         raise err
@@ -357,7 +358,7 @@ class CoverageTest < ActiveSearchActiveRecordTest
     end
 
     index_document("1", title: "New", content: "Two")
-    assert_equal 2, attempts
+    assert_equal ActiveSearchActiveRecord::Adapter::MAX_WRITE_RETRIES + 3, attempts
     assert_equal [ "1" ], search_ids("New")
 
     generic_attempts = 0
