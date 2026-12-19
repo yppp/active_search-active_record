@@ -1,0 +1,29 @@
+#!/usr/bin/env ruby
+require_relative "../config/environment"
+require_relative "../db/schema"
+require_relative "../db/migrate/20260101000000_create_active_search_active_record_tables"
+
+CreateActiveSearchActiveRecordTables.new.change unless ActiveRecord::Base.connection.data_source_exists?(:active_search_ar_documents)
+
+ActiveSearchActiveRecord::Models::Posting.delete_all
+ActiveSearchActiveRecord::Models::FieldValue.delete_all
+ActiveSearchActiveRecord::Models::Document.delete_all
+ActiveSearchActiveRecord::Models::Term.delete_all
+Article.delete_all
+
+article = Article.create!(title: "Ruby on Rails", content: "全文検索", account_id: 7)
+result = Article.search("Ruby").results.first
+raise "save was not indexed" unless result == article
+raise "hit score missing" unless result.hit.score.to_f > 0
+
+article.update!(title: "Python")
+raise "update was not indexed" unless Article.search("Python").results.first == article
+raise "old title remained" unless Article.search("Ruby").results.empty?
+
+article.destroy!
+raise "destroy was not indexed" unless Article.search("Python").results.empty?
+
+store = ActiveSearch.configuration.store_for(:default)
+raise "wrong adapter" unless store.is_a?(ActiveSearchActiveRecord::Adapter)
+
+puts "dummy integration ok"

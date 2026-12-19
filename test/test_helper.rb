@@ -1,0 +1,81 @@
+require "active_record"
+require "active_support"
+require "active_support/core_ext/numeric/time"
+require "rails"
+require "minitest/autorun"
+require "active_search"
+require "active_search_active_record"
+
+ENV["RAILS_ENV"] = "test"
+
+ActiveSearch.configuration.apply_store_config(adapter: :active_record)
+ActiveSearchActiveRecord.register!
+
+ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: ":memory:")
+ActiveRecord::Base.logger = nil
+
+ActiveRecord::Schema.define do
+  create_table :active_search_ar_documents do |t|
+    t.string :index_name, null: false
+    t.string :document_id, null: false
+    t.text :fields_json
+    t.text :field_lengths_json
+    t.timestamps
+  end
+  add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
+
+  create_table :active_search_ar_terms do |t|
+    t.string :index_name, null: false
+    t.string :term, null: false
+    t.integer :document_frequency, null: false, default: 0
+  end
+  add_index :active_search_ar_terms, [ :index_name, :term ], unique: true
+
+  create_table :active_search_ar_postings do |t|
+    t.bigint :term_id, null: false
+    t.bigint :document_row_id, null: false
+    t.string :field, null: false
+    t.integer :term_frequency, null: false
+    t.text :positions_json
+  end
+  add_index :active_search_ar_postings, [ :term_id, :document_row_id, :field ], unique: true
+  add_index :active_search_ar_postings, :document_row_id
+
+  create_table :active_search_ar_field_values do |t|
+    t.bigint :document_row_id, null: false
+    t.string :field, null: false
+    t.string :value_type, null: false
+    t.string :string_value
+    t.bigint :integer_value
+    t.float :float_value
+    t.boolean :boolean_value
+    t.date :date_value
+    t.datetime :datetime_value
+  end
+  add_index :active_search_ar_field_values, [ :field, :string_value, :document_row_id ]
+  add_index :active_search_ar_field_values, [ :field, :integer_value, :document_row_id ]
+  add_index :active_search_ar_field_values, [ :field, :float_value, :document_row_id ]
+  add_index :active_search_ar_field_values, [ :field, :boolean_value, :document_row_id ]
+  add_index :active_search_ar_field_values, [ :field, :date_value, :document_row_id ]
+  add_index :active_search_ar_field_values, [ :field, :datetime_value, :document_row_id ]
+end
+
+class ActiveSearchActiveRecordTest < ActiveSupport::TestCase
+  make_my_diffs_pretty!
+
+  def setup
+    ActiveSearchActiveRecord::Models::Posting.delete_all
+    ActiveSearchActiveRecord::Models::FieldValue.delete_all
+    ActiveSearchActiveRecord::Models::Document.delete_all
+    ActiveSearchActiveRecord::Models::Term.delete_all
+  end
+
+  def define_index(name = :articles, &block)
+    ActiveSearch.configuration.unregister_index(name)
+    ActiveSearch.define_index(name, &block)
+  end
+
+  def document(id:, data:, definition:, index_name: "articles")
+    ActiveSearch::Document.new(id: id, data: data, definition: definition)
+  end
+end

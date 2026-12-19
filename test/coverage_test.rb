@@ -1,0 +1,214 @@
+require "test_helper"
+
+class CoverageTest < ActiveSearchActiveRecordTest
+  def setup
+    super
+    @index = define_index(:coverage_articles) do
+      text :title
+      text :content
+      integer :account_id
+      string :status
+      float :price
+      boolean :featured
+      date :published_on
+      datetime :published_at
+      integer :tag_ids, multiple: true
+      string :labels, multiple: true
+    end
+    @adapter = ActiveSearchActiveRecord::Adapter.new
+  end
+
+  def index_document(id, data = nil, adapter: @adapter, **fields)
+    data ||= fields
+    adapter.add(@index, document(id: id, data: data, definition: @index.definition))
+  end
+
+  def search(query = nil, adapter: @adapter, **options)
+    adapter.search(@index, ActiveSearch::QueryContext.new(query: query, **options))
+  end
+
+  def search_ids(query = nil, **options)
+    search(query, **options)[:results].map { |row| row[:id] }
+  end
+
+  def condition(field, value, **options)
+    ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: field, value: value, **options)
+    ])
+  end
+
+  test "term frequency and weighted fields affect relevance" do
+    index_document("1", title: "Ruby", content: "Guide")
+    index_document("2", title: "Guide", content: "Ruby Ruby Ruby")
+
+    ordinary = search("Ruby")[:results].map { |row| row[:id] }
+    assert_equal "2", ordinary.first
+
+    weighted_adapter = ActiveSearchActiveRecord::Adapter.new(field_weights: { title: 3.0 })
+    weighted = search_ids("Ruby", adapter: weighted_adapter)
+    assert_equal "1", weighted.first
+  end
+
+  test "BM25 length normalization prefers a shorter document" do
+    index_document("1", title: "Short", content: "Ruby")
+    index_document("2", title: "Long", content: ( "padding " * 80 ) + "Ruby")
+
+    results = search("Ruby")[:results]
+    assert_equal "1", results.first[:id]
+    assert_operator results.first[:score], :>, results.last[:score]
+  end
+
+  test "quoted Japanese phrases require consecutive characters in one field" do
+    index_document("1", title: "全文検索", content: "別")
+    index_document("2", title: "全文と検索", content: "別")
+
+    assert_equal 1, search('"全文検索"')[:total]
+  end
+
+  test "prefix search returns a relevance score" do
+    index_document("1", title: "Programming", content: "Guide")
+
+    assert_operator search("prog*")[:results].first[:score], :>, 0
+  end
+
+  test "delete of a missing document is a no-op" do
+    assert_nil @adapter.remove(@index, "absent")
+    assert_equal 0, ActiveSearchActiveRecord::Models::Document.count
+  end
+
+  test "batch flush applies mixed adds and removes" do
+    index_document("1", title: "Keep Ruby", content: "Batch")
+    index_document("2", title: "Remove Ruby", content: "Batch")
+    added = document(id: "3", data: { title: "Add Ruby", content: "Batch" }, definition: @index.definition)
+
+    @adapter.flush_batch(@index, [
+      [ :add, [ added, nil ] ],
+      [ :remove, [ "2", nil ] ]
+    ])
+
+    assert_equal %w[1 3], search_ids("Ruby").sort
+  end
+
+  test "remove by filter removes matching documents and leaves the rest" do
+    index_document("1", title: "Keep Ruby", content: "Batch", account_id: 1)
+    index_document("2", title: "Drop Ruby", content: "Batch", account_id: 2)
+    index_document("3", title: "Drop Ruby", content: "Batch", account_id: 2)
+
+    removed = @adapter.remove_by_filter(@index,
+      ActiveSearch::QueryContext.new(conditions: condition(:account_id, 2)))
+
+    assert_equal 2, removed
+    assert_equal [ "1" ], search_ids("Ruby")
+  end
+
+  test "filters distinguish an empty positive array from an empty rejection" do
+    index_document("1", title: "Ruby", content: "Guide", account_id: 1)
+
+    assert_equal 0, search("Ruby", conditions: condition(:account_id, []))[:total]
+    assert_equal 1, search("Ruby", conditions: condition(:account_id, [], negated: true))[:total]
+  end
+
+  test "filters support missing values and value plus missing" do
+    index_document("1", title: "Ruby", content: "Guide", status: "published")
+    index_document("2", title: "Ruby", content: "Guide")
+
+    assert_equal 1, search("Ruby", conditions: condition(:status, nil, include_missing: true))[:total]
+    assert_equal 2, search("Ruby", conditions: condition(:status, [ "published", nil ], include_missing: true))[:total]
+    assert_equal 1, search("Ruby", conditions: condition(:status, nil, include_missing: true, negated: true))[:total]
+  end
+
+  test "range filters support open and exclusive bounds" do
+    index_document("1", title: "Ruby", content: "Guide", account_id: 1)
+    index_document("2", title: "Ruby", content: "Guide", account_id: 5)
+    index_document("3", title: "Ruby", content: "Guide", account_id: 10)
+
+    assert_equal 2, search("Ruby", conditions: condition(:account_id, 5..))[:total]
+    assert_equal 1, search("Ruby", conditions: condition(:account_id, ...5))[:total]
+    assert_equal 2, search("Ruby", conditions: condition(:account_id, 1...10))[:total]
+  end
+
+  test "a range on a multiple field matches any member in the range" do
+    index_document("1", title: "Ruby", content: "Guide", tag_ids: [ 2, 8 ])
+
+    assert_equal 1, search("Ruby", conditions: condition(:tag_ids, 5..10))[:total]
+  end
+
+  test "sorts strings and times ascending and descending with deterministic ties" do
+    index_document("1", title: "Ruby", content: "Guide", status: "b", published_at: Time.utc(2024, 2, 1))
+    index_document("2", title: "Ruby", content: "Guide", status: "a", published_at: Time.utc(2024, 1, 1))
+    index_document("3", title: "Ruby", content: "Guide", status: "a", published_at: Time.utc(2024, 1, 1))
+
+    ascending = search_ids("Ruby", sort: [ { status: :asc } ])
+    descending = search_ids("Ruby", sort: [ { status: :desc } ])
+
+    assert_equal %w[2 3 1], ascending
+    assert_equal %w[1 2 3], descending
+  end
+
+  test "sorts descending text and numeric fields" do
+    index_document("1", title: "Ruby", content: "Guide", account_id: 2)
+    index_document("2", title: "Ruby", content: "Guide", account_id: 8)
+
+    assert_equal %w[2 1], search_ids("Ruby", sort: [ { account_id: :desc } ])
+  end
+
+  test "hit fields round trip datetime microseconds and multiple values" do
+    time = Time.utc(2024, 1, 2, 3, 4, 5, 123_456)
+    index_document("1", title: "Ruby", content: "Guide", published_at: time,
+      tag_ids: [ 1, 2 ], labels: [ "a", "b" ])
+
+    fields = search("Ruby")[:results].first[:fields]
+    assert_equal time, fields[:published_at]
+    assert_equal [ 1, 2 ], fields[:tag_ids]
+    assert_equal [ "a", "b" ], fields[:labels]
+  end
+
+  test "highlight supports custom markers and leaves unmatched fields absent" do
+    index_document("1", title: "Ruby Guide", content: "No match here")
+    options = ActiveSearch::Highlighting::Options.new(
+      title: { markers: [ "<em>", "</em>" ] },
+      content: { markers: [ "<em>", "</em>" ] }
+    )
+
+    highlights = search("Ruby", highlight_opts: options)[:results].first[:highlights]
+    assert_equal "<em>Ruby</em> Guide", highlights[:title]
+    refute_includes highlights, :content
+  end
+
+  test "highlight snippets honor word and character units" do
+    index_document("1", title: "Ruby Guide", content: ( "alpha " * 30 ) + "Ruby" + ( " omega" * 30 ))
+
+    word_options = ActiveSearch::Highlighting::Options.new(
+      content: { snippet: { words: 4 } }
+    )
+    character_options = ActiveSearch::Highlighting::Options.new(
+      content: { snippet: { characters: 40 } }
+    )
+
+    words = search("Ruby", highlight_opts: word_options)[:results].first[:highlights][:content]
+    characters = search("Ruby", highlight_opts: character_options)[:results].first[:highlights][:content]
+
+    assert_includes words, "<mark>Ruby</mark>"
+    assert_includes characters, "<mark>Ruby</mark>"
+    assert_operator words.length, :<, characters.length
+  end
+
+  test "write raises the documented error when the tables are missing" do
+    ActiveRecord::Base.connection.drop_table :active_search_ar_documents
+
+    error = assert_raises(ActiveRecord::StatementInvalid) do
+      index_document("1", title: "Ruby")
+    end
+    assert_match(/active_search_ar_documents/, error.message)
+    assert_match(/rails generate active_search_active_record:install/, error.message)
+  ensure
+    ActiveRecord::Base.connection.create_table :active_search_ar_documents do |t|
+      t.string :index_name, null: false
+      t.string :document_id, null: false
+      t.text :fields_json
+      t.text :field_lengths_json
+      t.timestamps
+    end
+    ActiveRecord::Base.connection.add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
+  end
+end

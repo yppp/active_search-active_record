@@ -1,0 +1,218 @@
+# Active Search Active Record adapter
+
+`active_search-active_record` is an alpha prototype adapter for
+[37signals' `rails-active_search`](https://github.com/37signals/rails-active-search).
+It stores the inverted index in ordinary Active Record tables. It does not use
+Elasticsearch, OpenSearch, SQLite FTS5, PostgreSQL `tsvector`/GIN, MySQL
+`FULLTEXT`, or any other database-native full-text feature.
+
+This prototype targets `rails-active_search` commit `1fb3967` and is not
+published as a gem. Active Search itself is alpha software, so its adapter
+contract may change.
+
+## Installation
+
+Add the prototype and Active Search to the application's `Gemfile`:
+
+```ruby
+gem "rails-active_search"
+gem "active_search-active_record", path: "../active-search-active-record"
+```
+
+Generate and run the migration:
+
+```sh
+bin/rails generate active_search_active_record:install
+bin/rails db:migrate
+```
+
+Configure the store in `config/search.yml`:
+
+```yaml
+development:
+  adapter: active_record
+
+test:
+  adapter: active_record
+```
+
+The adapter registers itself when required in a Rails application. In a
+non-Rails process, call `ActiveSearchActiveRecord.register!` before building a
+store.
+
+Define the index in `config/search.rb`:
+
+```ruby
+ActiveSearch.define_index(:articles) do
+  text :title
+  text :content
+  integer :account_id
+  string :status
+  float :price
+  boolean :featured
+  datetime :published_at
+  date :published_on
+end
+```
+
+Connect a model with `has_search`:
+
+```ruby
+class Article < ApplicationRecord
+  has_search index: :articles
+end
+```
+
+Search it through Active Search:
+
+```ruby
+results = Article.search("ruby programming").results
+results.each do |article|
+  article.hit.score
+end
+```
+
+`has_search` callbacks run after the model transaction commits. A direct
+adapter write inside an Active Record transaction participates in that
+transaction: a rollback removes its document and postings, while a commit
+makes the document searchable.
+
+## How it works
+
+The generator creates four ordinary tables:
+
+- `active_search_ar_documents` stores the external document id, serialized hit
+  fields, and per-field lengths.
+- `active_search_ar_terms` stores terms and document frequency.
+- `active_search_ar_postings` stores term, field, frequency, and positions.
+- `active_search_ar_field_values` stores typed filter and sort values in an
+  entity-attribute-value layout.
+
+Text is normalized with Unicode NFKC and downcased. Latin/digit runs become
+word tokens; `.`, `_`, and `-` remain inside a run only when they occur between
+alphanumerics. Hiragana, Katakana, Han, and Hangul runs emit character
+unigrams and bigrams. A one-character CJK query uses its unigram; a longer CJK
+query requires all of its bigrams. Field length counts Latin words plus CJK
+characters, not emitted bigrams.
+
+Text queries find candidates through the postings table. The prototype then
+computes BM25 relevance in Ruby, including per-field length normalization and
+optional field weights. Scores are ordered from best to relevant; ties use the
+document row id. Filter-only queries scan the index's documents and inspect
+their field values.
+
+Configure field weights as store options in `config/search.yml`:
+
+```yaml
+production:
+  adapter: active_record
+  field_weights:
+    title: 3.0
+```
+
+## Query syntax
+
+The default operator is AND:
+
+```ruby
+Article.search("ruby rails")                 # both terms
+Article.search("ruby rails", operator: :or)  # either term
+Article.search('"ruby programming"')         # consecutive terms in one field
+Article.search("prog*")                      # Latin prefix
+Article.search("検索")                         # Japanese bigram
+Article.search("検")                           # Japanese single-character query
+```
+
+Text search can be restricted to declared text fields:
+
+```ruby
+Article.search("ruby", fields: [ :title ])
+```
+
+Filtering and sorting support scalar values, arrays, ranges, missing values,
+rejected conditions, and `filter_any` groups. Multiple-value fields match when
+any element matches, including for range filters.
+
+Highlighting supports the default HTML markers, custom per-field markers, and
+word- or character-based snippets. A field with no matching text has no
+highlight entry.
+
+## Prototype benchmark
+
+One measured run on this machine used Ruby 4.0.10, Rails 8.1.4.1, and SQLite
+3.54.1 with a deterministic seed of 20260718. The script indexed 10,000 mixed
+Japanese/English documents and ran 20 timed searches of each query type after a
+warmup.
+
+Command:
+
+```sh
+DOCUMENT_COUNT=10000 QUERY_RUNS=20 bundle exec ruby bench/benchmark.rb
+```
+
+The corpus uses 2,000 English and 1,000 Japanese terms with a Zipf-like
+distribution and document lengths comparable to the original benchmark. The
+script prints flushed progress while indexing and after every query.
+
+| Measurement | Result |
+| --- | ---: |
+| Indexing | 36.512 s |
+| Indexing rate | 273.9 docs/sec |
+| Documents | 10,000 |
+| Terms | 3,010 |
+| Postings | 416,115 |
+| Field values | 40,000 |
+| SQLite file size | 39,170,048 bytes |
+
+Query latency in milliseconds:
+
+| Query | p50 | p95 |
+| --- | ---: | ---: |
+| Japanese term | 611.143 | 657.419 |
+| English term | 23.777 | 29.346 |
+| Phrase | 976.877 | 1,035.088 |
+| Text + filter | 22.696 | 23.622 |
+| Filter only | 224.550 | 275.211 |
+| Worst case (legacy high-frequency `検索`) | 133.156 | 141.099 |
+
+The original target of at least 500 docs/sec was missed. The 100 ms term-query
+target was met for the selected English term but missed for the selected
+Japanese term: that compound term is emitted as multiple bigrams and matched
+9,959 of 10,000 documents, so it exercises a large candidate set. The legacy
+high-frequency case is retained and labelled rather than removed. These are
+prototype measurements on SQLite, not a comparison with a native full-text
+engine.
+
+## Limitations
+
+- Candidate text queries use postings, but BM25 scoring and phrase/highlight processing finish
+  in Ruby. Latency grows with the candidate set; a term matching nearly every document is slow.
+- Filter-only queries scan document and field-value rows rather than compiling all predicates into one SQL query.
+- Filterable values use an entity-attribute-value table. It is flexible but
+  adds rows and does not preserve database-native constraints or column types.
+- There is no stemming, synonym expansion, typo tolerance, fuzzy matching,
+  aggregation, grouping, autocomplete, or advanced highlighting analysis.
+- Routing values are accepted but ignored. All indexes share the same tables;
+  a declared route field still acts as an ordinary filter.
+- The adapter uses the application's single Active Record connection. It does
+  not provide a separate search-database connection or a separate transaction.
+- `index_prefix` is supplied by Active Search's base adapter and is included
+  in the stored index name. The prefix does not create a separate database,
+  table, or connection.
+- The postings table grows with token occurrences and fields. Its unique key
+  is `[term_id, document_row_id, field]`, and term rows remain after their
+  document frequency reaches zero.
+- This prototype has been exercised with SQLite. The implementation uses
+  ordinary Active Record operations, but other databases have not been tested.
+
+## Why it might belong upstream
+
+It offers Active Search applications a database-only adapter without requiring
+a server or a database-specific full-text extension. The index is inspectable
+through normal Active Record tables and includes CJK search, BM25 relevance,
+filters, sorting, pagination, and highlighting. It is also a concrete adapter
+for evaluating how much of the upstream contract can be implemented portably.
+
+## License
+
+MIT. See `LICENSE`.
