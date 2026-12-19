@@ -52,6 +52,62 @@ class ConcurrencyTest < ActiveSearchActiveRecordTest
     run_concurrent_replacements
   end
 
+  test "concurrent writer inside a transaction with a prior snapshot resolves shared terms" do
+    skip "SQLite holds a database-level lock across an open transaction" if sqlite_adapter?
+
+    index_name = @index.index_name.to_s
+    snap_taken = Queue.new
+    writer_a_done = Queue.new
+    errors = Queue.new
+
+    thread_b = Thread.new do
+      adapter = ActiveSearchActiveRecord::Adapter.new
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        ActiveRecord::Base.transaction do
+          # Establishes a REPEATABLE READ snapshot on MySQL before writer A commits.
+          connection.select_value("SELECT COUNT(*) FROM active_search_ar_terms")
+          snap_taken << true
+          writer_a_done.pop
+          adapter.add(@index, ActiveSearch::Document.new(
+            id: "snap-2",
+            data: { title: "Sharedsnap", content: "two", account_id: 2, status: "b" },
+            definition: @index.definition
+          ))
+        end
+      end
+    rescue StandardError => e
+      writer_a_done << true if writer_a_done.empty?
+      errors << [ "b", e ]
+    end
+
+    thread_a = Thread.new do
+      adapter = ActiveSearchActiveRecord::Adapter.new
+      ActiveRecord::Base.connection_pool.with_connection do
+        snap_taken.pop
+        adapter.add(@index, ActiveSearch::Document.new(
+          id: "snap-1",
+          data: { title: "Sharedsnap", content: "one", account_id: 1, status: "a" },
+          definition: @index.definition
+        ))
+      end
+    rescue StandardError => e
+      errors << [ "a", e ]
+    ensure
+      writer_a_done << true
+    end
+
+    [ thread_a, thread_b ].each(&:join)
+
+    captured_errors = []
+    captured_errors << errors.pop until errors.empty?
+    assert_empty captured_errors,
+      "Expected no exceptions with prior snapshot, got: " \
+      "#{captured_errors.map { |w, e| "#{w}: #{e.class}: #{e.message}" }.join('; ')}"
+
+    assert_equal 2, ActiveSearchActiveRecord::Models::Document.where(index_name: index_name).count
+    assert_equal 2, ActiveSearchActiveRecord::Adapter.new.search(@index, ActiveSearch::QueryContext.new(query: "Sharedsnap"))[:total]
+  end
+
   private
 
   def sqlite_adapter?

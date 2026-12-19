@@ -262,9 +262,20 @@ module ActiveSearchActiveRecord
     end
 
     def term_ids_for(index_name, terms)
-      return {} if terms.empty?
+      term_list = terms.to_a
+      return {} if term_list.empty?
 
-      Models::Term.where(index_name: index_name, term: terms.to_a).pluck(:term, :id).to_h
+      resolved = Models::Term.where(index_name: index_name, term: term_list).pluck(:term, :id).to_h
+      missing = term_list - resolved.keys
+      if missing.any?
+        # Re-read with a locking read so REPEATABLE READ snapshots (e.g. MySQL)
+        # observe term rows committed concurrently by another writer.
+        resolved.merge!(
+          Models::Term.where(index_name: index_name, term: missing)
+            .order(:id).lock.pluck(:term, :id).to_h
+        )
+      end
+      resolved
     end
 
     def insert_rows(model, rows, options = {})
