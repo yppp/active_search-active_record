@@ -144,3 +144,31 @@ Multi-thread stress test results (instrumented with retry counter):
 - A real PostgreSQL `PG::TRDeadlockDetected` inside an *outer* caller transaction aborts the whole transaction rather than only the savepoint; `with_write_retry` recovers cleanly at top-level transactions.
 - MariaDB, older PostgreSQL/MySQL versions, multi-process deployments, and PostgreSQL/MySQL performance benchmarks have not been tested.
 - Local copy `Gemfile` / `Gemfile.lock` were not re-bundled here because of the local Ruby 3.2.3 / reference-path difference noted above; Bundler resolved cleanly on the box (Ruby 4.0.10).
+
+## 2026-12-19 — Codex final review blockers resolved
+
+1. **Existing MySQL installs collation upgrade path**: Added `active_search_active_record:upgrade` generator (`lib/generators/active_search_active_record/upgrade/upgrade_generator.rb` and `templates/migration.rb.tt`), emitting `UseUtf8mb4BinCollationForActiveSearchArTerms`. On MySQL it alters `active_search_ar_terms.term` to `utf8mb4_bin` (preserving column length and `null: false`), skips cleanly if the table/column is missing or already `utf8mb4_bin` (idempotent), and raises `ActiveRecord::IrreversibleMigration` on `down`. On SQLite and PostgreSQL both `up` and `down` are no-ops. Added `DummyIntegrationTest` coverage for the generator and `test/upgrade_migration_test.rb` covering the full MySQL `utf8mb4_0900_ai_ci` -> `utf8mb4_bin` upgrade (confirming collision before upgrade, idempotent re-run, preserved unique index, distinct `か`/`が` and `café`/`cafe` indexing/search, and irreversible `down`) plus non-MySQL no-op verification.
+2. **Bounded SQLite busy retry budget**: Separated SQLite busy retries from `MAX_WRITE_RETRIES` (3, still used only for `RecordNotUnique` and `Deadlocked`). `with_write_retry` now retries `ActiveRecord::StatementTimeout` wrapping `SQLite3::BusyException` within a bounded `SQLITE_BUSY_RETRY_BUDGET = 2.0` s monotonic elapsed budget (`SQLITE_BUSY_INITIAL_BACKOFF = 0.01` s doubling up to `SQLITE_BUSY_MAX_BACKOFF = 0.25` s), sleeping outside any savepoint/transaction and raising immediately once the remaining budget hits zero (including when a single wait exceeds 2.0 s under a longer connection `timeout`). Added `test/concurrency_test.rb` coverage with a real `BEGIN IMMEDIATE` holder and `timeout: 20` ms pool config (300 ms lock succeeds; lock held past budget raises `ActiveRecord::StatementTimeout` wrapping `SQLite3::BusyException` at ~2.02 s with zero leftover rows), and expanded `test/coverage_test.rb` to prove busy retries exceed `MAX_WRITE_RETRIES` without consuming it.
+   - Notable finding during testing: Active Record 8.1 / `sqlite3 2.10.2` configures `raw_connection.busy_handler_timeout = @config[:timeout]` in `configure_connection` (leaving `PRAGMA busy_timeout` at `0`) and reconnects on `StatementTimeout`, resetting any ad-hoc `PRAGMA busy_timeout` or `busy_handler_timeout=` change back to the pool's `@config[:timeout]`. The contention tests therefore establish the pool with `timeout: 20`.
+3. **README caveat precision**: Updated `README.md` to distinguish fresh MySQL installs from existing installs (upgrade generator + reindex guidance), specify the exact SQLite busy retry budget / backoff / failure mode / recommended `timeout`, document the MySQL `REPEATABLE-READ` stale `document_frequency` recovery condition (a later write from a fresh snapshot; stale-snapshot writers can preserve or reintroduce it), add the PostgreSQL outer-transaction `PG::TRDeadlockDetected` caveat, and state clearly that MariaDB, older PostgreSQL/MySQL versions, multi-process deployments, and PostgreSQL/MySQL benchmarks are untested.
+
+### Final box verification (Oracle box, Ruby 4.0.10, Rails 8.1.4.1)
+
+Synced via tarball (`lib/generators/active_search_active_record/upgrade`, `lib/active_search_active_record/adapter.rb`, `test/dummy_integration_test.rb`, `test/upgrade_migration_test.rb`, `test/concurrency_test.rb`, `test/coverage_test.rb`, `README.md`; `Gemfile`/`Gemfile.lock` untouched).
+
+Commands:
+
+```sh
+bundle exec rake test
+ASAR_TEST_DB=postgresql DATABASE_URL="postgresql://asar:asar_test_pw@127.0.0.1:55440/asar_test" bundle exec rake test
+ASAR_TEST_DB=mysql2 DATABASE_URL="mysql2://asar:asar_test_pw@127.0.0.1:33340/asar_test" bundle exec rake test
+```
+
+| Database | Result | Duration | Skips |
+| --- | --- | ---: | --- |
+| SQLite | 65 runs, 566 assertions, 0 failures, 0 errors, 1 skip | 8.39 s | MVCC prior-snapshot test |
+| PostgreSQL 16.16 (`asar-pg`) | 65 runs, 553 assertions, 0 failures, 0 errors, 2 skips | 9.59 s | 2 SQLite busy-lock tests |
+| MySQL 8.0.46 (`asar-mysql`) | 65 runs, 559 assertions, 0 failures, 0 errors, 2 skips | 12.98 s | 2 SQLite busy-lock tests |
+
+Throwaway containers `asar-pg` and `asar-mysql` were stopped and removed via `trap EXIT`; `sudo docker ps -a --filter 'name=^asar-'` returned empty. Other project containers (`gj-pg`, `mm-src`, `mm-tgt`, etc.) were not touched.
+
