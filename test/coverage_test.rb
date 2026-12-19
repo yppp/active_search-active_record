@@ -58,6 +58,33 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_operator results.first[:score], :>, results.last[:score]
   end
 
+  test "individual write and delete invalidate the BM25 field-average cache" do
+    index_document("1", title: "Short", content: "alpha")
+    index_document("2", title: "Match", content: "alpha beta gamma delta Ruby")
+
+    # Populate cache before subsequent individual write/delete calls.
+    search("Ruby")
+    assert_in_delta 3.0, @adapter.send(:average_lengths, @index.index_name.to_s, [ :content ])[:content], 0.001
+
+    index_document("3", title: "Long", content: ( "padding " * 99 ) + "Ruby")
+    assert_in_delta 35.333, @adapter.send(:average_lengths, @index.index_name.to_s, [ :content ])[:content], 0.01
+    after_write_scores = search("Ruby")[:results].to_h { |row| [ row[:id], row[:score] ] }
+    fresh_after_write = search("Ruby", adapter: ActiveSearchActiveRecord::Adapter.new)[:results]
+      .to_h { |row| [ row[:id], row[:score] ] }
+    after_write_scores.each do |id, score|
+      assert_in_delta fresh_after_write.fetch(id), score, 1e-9
+    end
+
+    @adapter.remove(@index, "3")
+    assert_in_delta 3.0, @adapter.send(:average_lengths, @index.index_name.to_s, [ :content ])[:content], 0.001
+    after_delete_scores = search("Ruby")[:results].to_h { |row| [ row[:id], row[:score] ] }
+    fresh_after_delete = search("Ruby", adapter: ActiveSearchActiveRecord::Adapter.new)[:results]
+      .to_h { |row| [ row[:id], row[:score] ] }
+    after_delete_scores.each do |id, score|
+      assert_in_delta fresh_after_delete.fetch(id), score, 1e-9
+    end
+  end
+
   test "quoted Japanese phrases require consecutive characters in one field" do
     index_document("1", title: "全文検索", content: "別")
     index_document("2", title: "全文と検索", content: "別")

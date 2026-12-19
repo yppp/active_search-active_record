@@ -81,11 +81,13 @@ module ActiveSearchActiveRecord
         remove_documents(index_name, [ document.id.to_s ])
         replace_documents(index_name, [ document ])
       end
+      invalidate_field_length_cache(index_name)
     end
 
     def delete(index, id, routing: nil)
       index_name = index.index_name.to_s
       Models::Document.transaction { remove_documents(index_name, [ id.to_s ]) }
+      invalidate_field_length_cache(index_name)
     end
 
     def flush(index, operations, **options)
