@@ -619,13 +619,19 @@ module ActiveSearchActiveRecord
     end
 
     def result_for(document, plan, score = nil)
-      fields = cast_fields(deserialize_fields(document[:fields_json]), plan.definition)
+      selected_fields = selected_hit_fields(plan)
+      deserialized = deserialize_fields(document[:fields_json]).slice(*selected_fields)
+      fields = cast_fields(deserialized, plan.definition)
       {
         id: document[:document_id],
         score: score || score_for(document, plan),
         fields: fields,
         highlights: highlights_for(document, plan)
       }
+    end
+
+    def selected_hit_fields(plan)
+      (plan.hit_fields || plan.definition.field_names).map(&:to_sym)
     end
 
     def deserialize_fields(json)

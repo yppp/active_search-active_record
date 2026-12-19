@@ -190,6 +190,24 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_equal [ "a", "b" ], fields[:labels]
   end
 
+  test "execute_query and search honor hit_fields selection" do
+    time = Time.utc(2024, 1, 2, 3, 4, 5, 123_456)
+    index_document("1", title: "Ruby", content: "Guide", account_id: 7, published_at: time)
+
+    context = ActiveSearch::QueryContext.new(query: "Ruby", hit_fields: [ :title, :account_id ])
+    raw_query = @adapter.build_query(@index, context)
+    direct = @adapter.send(:execute_query, @index, raw_query, context)
+    assert_equal({ title: "Ruby", account_id: 7 }, direct[:results].first[:fields])
+
+    via_search = search("Ruby", hit_fields: [ :published_at ])
+    assert_equal({ published_at: time }, via_search[:results].first[:fields])
+
+    empty_context = ActiveSearch::QueryContext.new(query: "Ruby", hit_fields: [])
+    empty_raw = @adapter.build_query(@index, empty_context)
+    empty_direct = @adapter.send(:execute_query, @index, empty_raw, empty_context)
+    assert_equal({}, empty_direct[:results].first[:fields])
+  end
+
   test "highlight supports custom markers and leaves unmatched fields absent" do
     index_document("1", title: "Ruby Guide", content: "No match here")
     options = ActiveSearch::Highlighting::Options.new(
