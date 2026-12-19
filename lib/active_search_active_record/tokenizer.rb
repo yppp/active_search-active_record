@@ -3,8 +3,8 @@ module ActiveSearchActiveRecord
     Token = Data.define(:term, :position, :kind, :length)
 
     CJK = /[\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}]/
-    LATIN_OR_DIGIT = /[\p{Latin}\p{Nd}]/
     LATIN_RUN = /[\p{Latin}\p{Nd}]+(?:[._-][\p{Latin}\p{Nd}]+)*/
+    RUN_PATTERN = /(?<cjk>[\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}]+)|(?<latin>[\p{Latin}\p{Nd}]+(?:[._-][\p{Latin}\p{Nd}]+)*)/
 
     class << self
       def tokenize(text)
@@ -83,19 +83,11 @@ module ActiveSearchActiveRecord
     end
 
     def scan_runs(text)
-      position = 0
-
-      while position < text.length
-        if text[position].match?(CJK)
-          start = position
-          position += 1 while position < text.length && text[position].match?(CJK)
-          yield text[start...position], :cjk
-        elsif text[position].match?(LATIN_OR_DIGIT)
-          match = text.match(LATIN_RUN, position)
-          yield match[0], :latin
-          position = match.end(0)
+      text.scan(RUN_PATTERN) do |cjk, latin|
+        if cjk
+          yield cjk, :cjk
         else
-          position += 1
+          yield latin, :latin
         end
       end
     end
