@@ -45,3 +45,7 @@
 - The corpus generator is synthetic. Its vocabulary and distribution are more realistic than the original benchmark, but it does not model a production corpus or natural-language frequency tables.
 - The implementation has only been exercised on SQLite. Portability across PostgreSQL and MySQL is a design goal, not a tested claim.
 - Concurrent same-document replacement has not been tested with multiple database connections.
+
+## 2026-12-19 — Codex review fixes
+
+1. **Intra-clause AND semantics for unquoted multi-term chunks**: `documents_for_clause` previously returned documents matching *any* term in a clause, so multi-bigram CJK runs (e.g., `全文検索`) and punctuation-split chunks (e.g., `ruby/rails`) used OR semantics within the chunk. Updated `documents_for_clause` to require `required_terms.length` matching terms (`term_ids.length == required_terms.length` and `GROUP BY document_row_id HAVING COUNT(DISTINCT term_id) = ?` when `required_terms.length > 1`; also pre-filters phrase candidates before checking consecutive positions). `operator: :or` applies between separate clauses while keeping each multi-term chunk AND-scoped, matching the README's CJK rule. Note: `ruby-rails` with a single internal hyphen remains a single token under the documented `Tokenizer::LATIN_RUN` rule (`ruby-on_rails.rb` test); punctuation such as `/` splits into multiple tokens and is tested directly. Added tests for multi-bigram CJK (excluding one-bigram and missing-middle-bigram docs), punctuation chunk `ruby/rails`, and `operator: :or` interaction; updated `README.md`.

@@ -112,11 +112,15 @@ production:
 
 ## Query syntax
 
-The default operator is AND:
+The default operator is AND across whitespace-separated clauses. Within a
+single unquoted multi-term chunk (such as a CJK run of two or more characters
+or punctuation-split text like `ruby/rails`), every term is required;
+`operator: :or` applies between clauses, not inside a chunk:
 
 ```ruby
 Article.search("ruby rails")                 # both terms
 Article.search("ruby rails", operator: :or)  # either term
+Article.search("全文検索 python", operator: :or) # (全文 AND 文検 AND 検索) OR python
 Article.search('"ruby programming"')         # consecutive terms in one field
 Article.search("prog*")                      # Latin prefix
 Article.search("検索")                         # Japanese bigram

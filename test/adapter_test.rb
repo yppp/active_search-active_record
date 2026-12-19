@@ -39,8 +39,33 @@ class AdapterTest < ActiveSearchActiveRecordTest
   end
 
   test "a Japanese run requires every bigram" do
-    index_document("1", title: "全文検索", content: "全文")
-    assert_equal 1, search("全文検索")[:total]
+    index_document("1", title: "全文検索", content: "説明")
+    index_document("2", title: "全文", content: "説明")
+    index_document("3", title: "全文と検索", content: "説明")
+    response = search("全文検索")
+    assert_equal 1, response[:total]
+    assert_equal [ "1" ], response[:results].map { |row| row[:id] }
+  end
+
+  test "a punctuation-split chunk requires every term" do
+    index_document("1", title: "ruby/rails", content: "guide")
+    index_document("2", title: "ruby", content: "guide")
+    index_document("3", title: "rails", content: "guide")
+    response = search("ruby/rails")
+    assert_equal 1, response[:total]
+    assert_equal [ "1" ], response[:results].map { |row| row[:id] }
+  end
+
+  test "operator OR applies between clauses while keeping multi-term chunks AND" do
+    index_document("1", title: "全文検索", content: "説明")
+    index_document("2", title: "全文", content: "説明")
+    index_document("3", title: "python", content: "guide")
+
+    or_response = search("全文検索 python", operator: :or)
+    assert_equal %w[1 3], or_response[:results].map { |row| row[:id] }.sort
+
+    single_chunk_or = search("全文検索", operator: :or)
+    assert_equal [ "1" ], single_chunk_or[:results].map { |row| row[:id] }
   end
 
   test "searches a single kanji" do

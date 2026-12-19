@@ -421,14 +421,28 @@ module ActiveSearchActiveRecord
       term_scope = Models::Term.where(index_name: plan.index_name)
       if clause.prefix
         term_scope = term_scope.where("term LIKE ?", "#{clause.terms.first}%")
-      else
-        term_scope = term_scope.where(term: clause.terms)
+        term_ids = term_scope.pluck(:id)
+        return Set.new if term_ids.empty?
+
+        postings = Models::Posting.where(term_id: term_ids, field: plan.fields.map(&:to_s))
+        return postings.distinct.pluck(:document_row_id).to_set
       end
-      term_ids = term_scope.pluck(:id)
-      return Set.new if term_ids.empty?
+
+      required_terms = clause.terms.uniq
+      return Set.new if required_terms.empty?
+
+      term_ids = term_scope.where(term: required_terms).pluck(:id)
+      return Set.new if term_ids.length < required_terms.length
 
       postings = Models::Posting.where(term_id: term_ids, field: plan.fields.map(&:to_s))
-      document_ids = postings.distinct.pluck(:document_row_id).to_set
+      document_ids = if required_terms.length == 1
+        postings.distinct.pluck(:document_row_id).to_set
+      else
+        postings.group(:document_row_id)
+          .having("COUNT(DISTINCT term_id) = ?", required_terms.length)
+          .pluck(:document_row_id)
+          .to_set
+      end
       return document_ids unless clause.phrase
 
       document_ids.select { |id| phrase_matches?(id, plan, clause) }.to_set
