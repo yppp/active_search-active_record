@@ -1,0 +1,23 @@
+class UseUtf8mb4BinCollationForActiveSearchArTerms < ActiveRecord::Migration[8.1]
+  TARGET_COLLATION = "utf8mb4_bin"
+
+  def up
+    return unless connection.adapter_name.match?(/mysql/i)
+    return unless table_exists?(:active_search_ar_terms)
+
+    column = connection.columns(:active_search_ar_terms).find { |col| col.name == "term" }
+    return if column.nil? || column.collation == TARGET_COLLATION
+
+    options = { null: false, collation: TARGET_COLLATION }
+    options[:limit] = column.limit if column.limit
+    change_column :active_search_ar_terms, :term, :string, **options
+  end
+
+  def down
+    return unless connection.adapter_name.match?(/mysql/i)
+
+    raise ActiveRecord::IrreversibleMigration,
+      "Cannot safely revert active_search_ar_terms.term from #{TARGET_COLLATION}: " \
+      "prior collation is unknown and accent/kana-distinct terms may collide."
+  end
+end
