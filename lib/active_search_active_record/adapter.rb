@@ -22,6 +22,11 @@ module ActiveSearchActiveRecord
     SQLITE_BUSY_RETRY_BUDGET = 2.0
     SQLITE_BUSY_INITIAL_BACKOFF = 0.01
     SQLITE_BUSY_MAX_BACKOFF = 0.25
+    MISSING_TABLES_PREFIX = "Active Search Active Record tables are missing:"
+    CLIENT_ERRORS = [
+      ::ActiveRecord::StatementInvalid,
+      ::ActiveRecord::ConnectionNotEstablished
+    ].freeze
     CONCURRENCY_ERRORS = [
       ActiveRecord::RecordNotUnique,
       ActiveRecord::Deadlocked
@@ -56,14 +61,23 @@ module ActiveSearchActiveRecord
       end
     end
 
+    def missing_index?(error)
+      target = error.is_a?(ActiveSearch::AdapterError) && error.cause ? error.cause : error
+      target.is_a?(ActiveRecord::StatementInvalid) && target.message.start_with?(MISSING_TABLES_PREFIX)
+    end
+
     def perform_drop(index)
+      ensure_tables_exist!
       index_name = index.index_name.to_s
-      document_ids = Models::Document.where(index_name: index_name).select(:id)
-      Models::Posting.where(document_row_id: document_ids).delete_all
-      Models::FieldValue.where(document_row_id: document_ids).delete_all
-      Models::Document.where(index_name: index_name).delete_all
-      Models::Term.where(index_name: index_name).delete_all
-      invalidate_field_length_cache(index_name)
+      with_write_retry do
+        document_ids = Models::Document.where(index_name: index_name).select(:id)
+        Models::Posting.where(document_row_id: document_ids).delete_all
+        Models::FieldValue.where(document_row_id: document_ids).delete_all
+        Models::Document.where(index_name: index_name).delete_all
+        Models::Term.where(index_name: index_name).delete_all
+      end
+    ensure
+      invalidate_field_length_cache(index_name) if index_name
     end
 
     def type_casters
@@ -83,7 +97,7 @@ module ActiveSearchActiveRecord
       return if missing.empty?
 
       raise ActiveRecord::StatementInvalid,
-        "Active Search Active Record tables are missing: #{missing.join(', ')}. " \
+        "#{MISSING_TABLES_PREFIX} #{missing.join(', ')}. " \
         "Run `rails generate active_search_active_record:install` and migrate."
     end
 
