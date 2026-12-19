@@ -27,7 +27,7 @@ database-specific full-text extensions":
 Add `rails-active_search` and `active_search-active_record` to your `Gemfile`:
 
 ```ruby
-gem "rails-active_search", ">= 0.1.0"
+gem "rails-active_search", ">= 0.1.0", "< 1.0"
 gem "active_search-active_record", "~> 0.1.0"
 ```
 
@@ -148,30 +148,41 @@ Article.search("ruby rails")                 # both terms
 Article.search("ruby rails", operator: :or)  # either term
 Article.search("全文検索 python", operator: :or) # (全文 AND 文検 AND 検索) OR python
 Article.search('"ruby programming"')         # consecutive terms in one field
-Article.search("prog*")                      # Latin prefix
+Article.search('"全文 検索"')                  # preserves token positions across spaces
+Article.search("prog*")                      # NFKC-normalized prefix (LIKE wildcards escaped)
 Article.search("検索")                         # Japanese bigram
 Article.search("検")                           # Japanese single-character query
 ```
 
-Text search can be restricted to declared text fields:
+Empty quoted phrases (`""`) are ignored.
+
+Text search can be restricted to declared text fields (and BM25 scoring is
+scoped to those fields):
 
 ```ruby
 Article.search("ruby", fields: [ :title ])
 ```
 
 Filtering and sorting support scalar values, arrays, ranges, missing values,
-rejected conditions, and `filter_any` groups. Multiple-value fields match when
-any element matches, including for range filters.
+rejected conditions, `filter_any` groups, and `sort_by_relevance` (alone or
+combined with field sorts). Missing values sort last on both `:asc` and
+`:desc`. Multiple-value fields match when any element matches, including for
+range filters.
 
-Highlighting supports the default HTML markers, custom per-field markers, and
-word- or character-based snippets. A field with no matching text has no
+Highlighting supports the default HTML markers, custom per-field markers,
+`snippet: true` (defaults to 140 visible characters, safe for both English and
+CJK), and word- or character-based snippets. Character snippets preserve
+highlight marker pairs instead of slicing inside `<mark>` tags, raw
+`\uE000`/`\uE001` characters are stripped before marking, and NFKC/overlapping
+matches are normalized and merged. A field with no matching text has no
 highlight entry.
 
 ## Benchmark and performance ceiling
 
 One measured run used Ruby 4.0.10, Rails 8.1.4.1, and SQLite 3.54.1 with a
 deterministic seed of `20260718`. The script indexed 10,000 mixed
-Japanese/English documents and ran 20 timed searches of each query type after a
+Japanese/English documents in a **single `flush_batch` call** (not 10,000
+individual `add` calls) and ran 20 timed searches of each query type after a
 warmup.
 
 Command:
@@ -189,29 +200,38 @@ query.
 
 | Measurement | Result |
 | --- | ---: |
-| Indexing | 32.431 s |
-| Indexing rate | 308.4 docs/sec |
+| Batch indexing (single 10k `flush_batch`) | 29.001 s |
+| Batch indexing rate | 344.8 docs/sec |
 | Documents | 10,000 |
 | Terms | 3,068 |
 | Postings | 404,605 |
 | Field values | 40,000 |
-| SQLite file size | 37,117,952 bytes |
+| SQLite file size | 37,347,328 bytes |
 
-Query latency in milliseconds:
+Separate **single-document write** measurement against an existing 10,000-doc
+SQLite index (3,010 terms, 416,115 postings; 5 runs each, median reported):
+
+| Operation | Before (full recompute) | After (incremental deltas) |
+| --- | ---: | ---: |
+| Single `add` | 1,007.4 ms | 8.66 ms |
+| Single `replace` | 999.0 ms | 8.39 ms |
+| Single `remove` | 987.3 ms | 4.35 ms |
+
+Query latency in milliseconds (after `IN (...)` chunking at `QUERY_CHUNK_SIZE = 400`):
 
 | Query | Matches | p50 | p95 |
 | --- | ---: | ---: | ---: |
-| Japanese term (`山県`) | 593 | 28.362 | 90.266 |
-| Japanese compound (`全文検索`) | 1,966 | 106.825 | 169.432 |
-| English term (`english_term_0042`) | 524 | 25.392 | 52.593 |
-| Phrase (`"english_term_0042 english_term_0043"`) | 0 | 26.630 | 27.861 |
-| Text + filter (`english_term_0042`, `account_id: 1..50`) | 252 | 23.027 | 23.732 |
-| Filter only (`account_id: 1..50`) | 4,990 | 220.737 | 269.470 |
-| High-frequency term (`検索`) | 3,216 | 136.751 | 155.799 |
+| Japanese term (`山県`) | 593 | 31.601 | 75.711 |
+| Japanese compound (`全文検索`) | 1,966 | 118.178 | 164.121 |
+| English term (`english_term_0042`) | 524 | 28.476 | 29.403 |
+| Phrase (`"english_term_0042 english_term_0043"`) | 0 | 3.708 | 3.807 |
+| Text + filter (`english_term_0042`, `account_id: 1..50`) | 252 | 25.942 | 26.258 |
+| Filter only (`account_id: 1..50`) | 4,990 | 261.947 | 335.204 |
+| High-frequency term (`検索`) | 3,216 | 164.791 | 182.590 |
 
 Because BM25 scoring runs in Ruby, latency scales directly with candidate-set
-size: selective terms stay around ~25 ms, while common terms and multi-bigram
-queries matching thousands of documents grow into the 100–220 ms range. The
+size: selective terms stay around ~26–32 ms, while common terms and multi-bigram
+queries matching thousands of documents grow into the 118–262 ms range. The
 phrase query checks consecutive positions only after filtering to documents
 containing all phrase terms (0 documents matched those two adjacent random
 terms in this seed). These numbers are on SQLite only and are not a comparison
@@ -228,6 +248,14 @@ with a native full-text engine.
   adds rows and does not preserve database-native constraints or column types.
 - There is no stemming, synonym expansion, typo tolerance, fuzzy matching,
   aggregation, grouping, autocomplete, or advanced highlighting analysis.
+- **Non-Latin, non-CJK scripts** (such as Cyrillic, Arabic, Greek, and Thai)
+  currently produce no tokens and will not match text queries.
+- **MySQL column limits:** `active_search_ar_terms.term` is `VARCHAR(255)` (to
+  stay within InnoDB unique index key limits under `utf8mb4`), and
+  `fields_json`, `field_lengths_json`, and `positions_json` use `TEXT`
+  (65,535 bytes on MySQL strict mode). Very long tokens (such as long URLs or
+  hashes) or documents/position lists exceeding 64 KB will fail on MySQL strict
+  mode unless widened in your migration.
 - Routing values are accepted but ignored. All indexes share the same tables;
   a declared route field still acts as an ordinary filter.
 - The adapter uses the application's single Active Record connection. It does
@@ -248,6 +276,18 @@ with a native full-text engine.
   `utf8mb4_0900_ai_ci`), run `bin/rails generate
   active_search_active_record:upgrade` and migrate (idempotent, irreversible on
   `down`, no-op on SQLite/PostgreSQL).
+- On MySQL under `REPEATABLE-READ`, `term_ids_for` re-reads missing terms with
+  a locking read so concurrent term inserts resolve without `KeyError`, and
+  `document_frequency` updates use incremental atomic SQL deltas
+  (`document_frequency + delta` / `- delta`) sorted by `term_id`. Calling the
+  adapter inside an outer transaction that already established a snapshot can
+  still observe stale posting rows when computing old-term deltas for a
+  document modified elsewhere before the lock.
+- Database errors matching `CLIENT_ERRORS` (`ActiveRecord::StatementInvalid`
+  and `ActiveRecord::ConnectionNotEstablished`) are wrapped in
+  `ActiveSearch::AdapterError` (with the original exception on `cause`), and
+  `inspect_schema` returns `state: :missing` when the adapter's tables have not
+  been migrated yet.
 - On SQLite, configure a connection `timeout` (Rails defaults to 5000 ms) for
   concurrent writers. Separate from the `MAX_WRITE_RETRIES` (3) retry limit for
   `RecordNotUnique`/`Deadlocked`, the adapter retries
@@ -255,17 +295,9 @@ with a native full-text engine.
   bounded 2.0 s total monotonic time budget (`10 ms` initial backoff, doubling
   up to `250 ms`). Once the budget is exhausted (including when a single wait
   exceeds 2.0 s because the connection `timeout` is longer than the budget),
-  the write raises `ActiveRecord::StatementTimeout` wrapping
-  `SQLite3::BusyException`. Generic `ActiveRecord::StatementTimeout` errors
-  are not retried.
-- On MySQL under `REPEATABLE-READ`, `term_ids_for` re-reads missing terms with
-  a locking read so concurrent term inserts resolve without `KeyError`, but
-  `recompute_all_frequencies` uses a plain `SELECT DISTINCT`. Calling the
-  adapter inside an outer transaction that already established a snapshot (for
-  example, by running an earlier query) can write a stale `document_frequency`;
-  other writers running from stale snapshots can preserve or reintroduce the
-  stale value. Recovery requires a later write executing from a fresh snapshot
-  after the concurrent writes have committed.
+  the write raises `ActiveSearch::AdapterError` wrapping
+  `ActiveRecord::StatementTimeout` (whose `cause` is `SQLite3::BusyException`).
+  Generic `ActiveRecord::StatementTimeout` errors are not retried.
 - On PostgreSQL, a real `PG::TRDeadlockDetected` inside a caller's *outer*
   transaction aborts the entire transaction block rather than only the
   adapter's savepoint, so the adapter's retry cannot recover it. Retries
