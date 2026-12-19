@@ -46,12 +46,7 @@ module ActiveSearchActiveRecord
     end
 
     def observe_index(index)
-      missing = TABLE_NAMES.reject { |table| ActiveRecord::Base.connection.data_source_exists?(table) }
-      unless missing.empty?
-        raise ActiveRecord::StatementInvalid,
-          "Active Search Active Record tables are missing: #{missing.join(', ')}. " \
-          "Run `rails generate active_search_active_record:install` and migrate."
-      end
+      ensure_tables_exist!
 
       index.definition.fields.map do |field|
         ActiveSearch::Schema::Observation.new(name: field.name, role: field.role)
@@ -80,7 +75,17 @@ module ActiveSearchActiveRecord
 
     private
 
+    def ensure_tables_exist!
+      missing = TABLE_NAMES.reject { |table| ActiveRecord::Base.connection.data_source_exists?(table) }
+      return if missing.empty?
+
+      raise ActiveRecord::StatementInvalid,
+        "Active Search Active Record tables are missing: #{missing.join(', ')}. " \
+        "Run `rails generate active_search_active_record:install` and migrate."
+    end
+
     def write(index, document, routing: nil)
+      ensure_tables_exist!
       index_name = index.index_name.to_s
       with_write_retry do
         remove_documents(index_name, [ document.id.to_s ])
@@ -90,12 +95,14 @@ module ActiveSearchActiveRecord
     end
 
     def delete(index, id, routing: nil)
+      ensure_tables_exist!
       index_name = index.index_name.to_s
       with_write_retry { remove_documents(index_name, [ id.to_s ]) }
       invalidate_field_length_cache(index_name)
     end
 
     def flush(index, operations, **options)
+      ensure_tables_exist!
       index_name = index.index_name.to_s
       with_write_retry do
         final_documents = {}

@@ -238,14 +238,35 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_operator words.length, :<, characters.length
   end
 
-  test "write raises the documented error when the tables are missing" do
+  test "write delete and flush raise the documented error when tables are missing" do
+    # Warm the schema observation cache so write/flush cannot rely on observe_index alone.
+    @adapter.observed_schema(@index)
     ActiveRecord::Base.connection.drop_table :active_search_ar_documents
 
-    error = assert_raises(ActiveRecord::StatementInvalid) do
+    write_error = assert_raises(ActiveRecord::StatementInvalid) do
       index_document("1", title: "Ruby")
     end
-    assert_match(/active_search_ar_documents/, error.message)
-    assert_match(/rails generate active_search_active_record:install/, error.message)
+    assert_match(/active_search_ar_documents/, write_error.message)
+    assert_match(/rails generate active_search_active_record:install/, write_error.message)
+
+    delete_error = assert_raises(ActiveRecord::StatementInvalid) do
+      @adapter.remove(@index, "1")
+    end
+    assert_match(/active_search_ar_documents/, delete_error.message)
+    assert_match(/rails generate active_search_active_record:install/, delete_error.message)
+
+    flush_remove_error = assert_raises(ActiveRecord::StatementInvalid) do
+      @adapter.flush_batch(@index, [ [ :remove, [ "1", nil ] ] ])
+    end
+    assert_match(/active_search_ar_documents/, flush_remove_error.message)
+    assert_match(/rails generate active_search_active_record:install/, flush_remove_error.message)
+
+    doc = document(id: "2", data: { title: "Ruby" }, definition: @index.definition)
+    flush_add_error = assert_raises(ActiveRecord::StatementInvalid) do
+      @adapter.flush_batch(@index, [ [ :add, [ doc, nil ] ] ])
+    end
+    assert_match(/active_search_ar_documents/, flush_add_error.message)
+    assert_match(/rails generate active_search_active_record:install/, flush_add_error.message)
   ensure
     ActiveRecord::Base.connection.create_table :active_search_ar_documents do |t|
       t.string :index_name, null: false
