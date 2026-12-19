@@ -463,8 +463,9 @@ module ActiveSearchActiveRecord
       offset = raw_query.offset.to_i
       limit = raw_query.limit.respond_to?(:to_i) ? raw_query.limit.to_i : nil
       page = limit.nil? ? sorted.drop(offset) : sorted.drop(offset).first(limit)
+      matched_terms_map = preload_matched_terms(page, raw_query)
 
-      { total: total, results: page.map { |document| result_for(document, raw_query, scores[document[:id]]) } }
+      { total: total, results: page.map { |document| result_for(document, raw_query, scores[document[:id]], matched_terms_map) } }
     end
 
     def candidate_ids(plan)
@@ -477,76 +478,123 @@ module ActiveSearchActiveRecord
       else
         clause_candidates.reduce { |left, right| left & right } || Set.new
       end
-      scope.where(id: ids.to_a).pluck(:id)
+      pluck_in_chunks(scope, :id, ids, :id)
+    end
+
+    def prefix_like_pattern(prefix)
+      "#{ActiveRecord::Base.sanitize_sql_like(prefix, "\\")}%"
     end
 
     def documents_for_clause(plan, clause)
       term_scope = Models::Term.where(index_name: plan.index_name)
+      fields = plan.fields.map(&:to_s)
       if clause.prefix
-        term_scope = term_scope.where("term LIKE ?", "#{clause.terms.first}%")
-        term_ids = term_scope.pluck(:id)
+        term_ids = term_scope.where("term LIKE ? ESCAPE '\\'", prefix_like_pattern(clause.terms.first)).pluck(:id)
         return Set.new if term_ids.empty?
 
-        postings = Models::Posting.where(term_id: term_ids, field: plan.fields.map(&:to_s))
-        return postings.distinct.pluck(:document_row_id).to_set
+        return pluck_in_chunks(
+          Models::Posting.distinct.where(field: fields),
+          :term_id, term_ids, :document_row_id
+        ).to_set
       end
 
       required_terms = clause.terms.uniq
       return Set.new if required_terms.empty?
 
-      term_ids = term_scope.where(term: required_terms).pluck(:id)
+      term_ids = pluck_in_chunks(term_scope, :term, required_terms, :id)
       return Set.new if term_ids.length < required_terms.length
 
-      postings = Models::Posting.where(term_id: term_ids, field: plan.fields.map(&:to_s))
       document_ids = if required_terms.length == 1
-        postings.distinct.pluck(:document_row_id).to_set
-      else
-        postings.group(:document_row_id)
+        pluck_in_chunks(
+          Models::Posting.distinct.where(field: fields),
+          :term_id, term_ids, :document_row_id
+        ).to_set
+      elsif term_ids.length <= query_chunk_size
+        Models::Posting.where(term_id: term_ids, field: fields)
+          .group(:document_row_id)
           .having("COUNT(DISTINCT term_id) = ?", required_terms.length)
           .pluck(:document_row_id)
           .to_set
+      else
+        doc_term_counts = Hash.new(0)
+        term_ids.each_slice(query_chunk_size) do |term_slice|
+          Models::Posting.where(term_id: term_slice, field: fields)
+            .distinct.pluck(:term_id, :document_row_id)
+            .each { |_term_id, doc_id| doc_term_counts[doc_id] += 1 }
+        end
+        doc_term_counts.each_with_object(Set.new) do |(doc_id, count), set|
+          set << doc_id if count == required_terms.length
+        end
       end
       return document_ids unless clause.phrase
 
-      document_ids.select { |id| phrase_matches?(id, plan, clause) }.to_set
+      filter_phrase_matches(document_ids, term_ids, plan, clause)
     end
 
-    def phrase_matches?(document_id, plan, clause)
-      term_ids = Models::Term.where(index_name: plan.index_name, term: clause.terms).pluck(:id)
-      rows = Models::Posting.where(term_id: term_ids, document_row_id: document_id,
-        field: plan.fields.map(&:to_s)).joins(:term)
-        .pluck(:field, "active_search_ar_terms.term", :positions_json)
-      rows.group_by(&:first).any? do |_field, postings|
-        positions_by_term = postings.to_h { |_field, term, json| [ term, JSON.parse(json).sort ] }
-        phrase_positions_match?(positions_by_term, clause)
+    def filter_phrase_matches(document_ids, term_ids, plan, clause)
+      return Set.new if document_ids.empty?
+
+      fields = plan.fields.map(&:to_s)
+      rows = []
+      document_ids.to_a.each_slice(query_chunk_size) do |doc_slice|
+        term_ids.each_slice(query_chunk_size) do |term_slice|
+          rows.concat(
+            Models::Posting.where(term_id: term_slice, document_row_id: doc_slice, field: fields)
+              .joins(:term)
+              .pluck(:document_row_id, :field, "active_search_ar_terms.term", :positions_json)
+          )
+        end
       end
+
+      matched = Set.new
+      rows.group_by { |doc_id, field, _term, _json| [ doc_id, field ] }.each do |(doc_id, _field), postings|
+        next if matched.include?(doc_id)
+
+        positions_by_term = postings.to_h { |_doc_id, _field, term, json| [ term, JSON.parse(json).to_set ] }
+        matched << doc_id if phrase_positions_match?(positions_by_term, clause)
+      end
+      matched
     end
 
     def phrase_positions_match?(positions_by_term, clause)
-      starts = clause.terms.map { |term| positions_by_term[term] || [] }
-      starts.first&.any? do |position|
-        clause.terms.each_with_index.all? do |_term, offset|
-          starts[offset]&.include?(position + offset)
+      terms = clause.terms
+      return false if terms.empty?
+
+      offsets = clause.positions || Array.new(terms.length) { |index| index }
+      position_sets = terms.map { |term| positions_by_term[term] }
+      return false if position_sets.any? { |set| set.nil? || set.empty? }
+
+      anchor_index = position_sets.each_index.min_by { |index| position_sets[index].size }
+      anchor_offset = offsets[anchor_index]
+
+      position_sets[anchor_index].any? do |anchor_position|
+        base = anchor_position - anchor_offset
+        terms.each_index.all? do |index|
+          position_sets[index].include?(base + offsets[index])
         end
       end
     end
 
     def load_document_rows(index_name, ids)
-      Models::Document.where(index_name: index_name, id: ids)
-        .pluck(:id, :document_id, :fields_json, :field_lengths_json)
-        .map do |id, document_id, fields_json, lengths_json|
-          { id: id, document_id: document_id, fields_json: fields_json, field_lengths_json: lengths_json }
-        end
+      pluck_in_chunks(
+        Models::Document.where(index_name: index_name),
+        :id, ids, :id, :document_id, :fields_json, :field_lengths_json
+      ).map do |id, document_id, fields_json, lengths_json|
+        { id: id, document_id: document_id, fields_json: fields_json, field_lengths_json: lengths_json }
+      end
     end
 
     def load_field_values(document_ids, plan)
-      fields = condition_fields(plan.conditions) + sort_fields(plan.sort)
-      return Hash.new { |hash, key| hash[key] = {} } if document_ids.empty? || fields.empty?
-
-      rows = Models::FieldValue.where(document_row_id: document_ids, field: fields.uniq)
-        .pluck(:document_row_id, :field, :value_type, :string_value, :integer_value, :float_value,
-          :boolean_value, :date_value, :datetime_value)
+      fields = (condition_fields(plan.conditions) + sort_fields(plan.sort)).uniq
       values = Hash.new { |hash, key| hash[key] = {} }
+      return values if document_ids.empty? || fields.empty?
+
+      rows = pluck_in_chunks(
+        Models::FieldValue.where(field: fields),
+        :document_row_id, document_ids,
+        :document_row_id, :field, :value_type, :string_value, :integer_value, :float_value,
+        :boolean_value, :date_value, :datetime_value
+      )
       rows.each do |row|
         document_id, field, value_type, string_value, integer_value, float_value,
           boolean_value, date_value, datetime_value = row
@@ -638,12 +686,11 @@ module ActiveSearchActiveRecord
           scores[right[:id]].to_f <=> scores[left[:id]].to_f
         else
           field_name, direction = parse_sort(sort)
-          comparison = compare_sort_values(
+          compare_sort_values(
             sort_values[field_name.to_s][left[:id]],
-            sort_values[field_name.to_s][right[:id]]
+            sort_values[field_name.to_s][right[:id]],
+            direction
           )
-          comparison = -comparison if direction.to_sym == :desc
-          comparison
         end
         return comparison if comparison && !comparison.zero?
       end
@@ -653,22 +700,21 @@ module ActiveSearchActiveRecord
       left[:id] <=> right[:id]
     end
 
-    def compare_sort_values(left, right)
+    def compare_sort_values(left, right, direction = :asc)
       left_missing = left.nil?
       right_missing = right.nil?
       return 1 if left_missing && !right_missing
       return -1 if !left_missing && right_missing
       return 0 if left_missing && right_missing
 
-      case left
-      when Numeric then left <=> right
-      when Time, DateTime then left <=> right
-      when Date then left <=> right
+      comparison = case left
+      when Numeric, Time, DateTime, Date then left <=> right
       else left.to_s <=> right.to_s
       end
+      direction.to_sym == :desc && comparison ? -comparison : comparison
     end
 
-    def result_for(document, plan, score = nil)
+    def result_for(document, plan, score = nil, matched_terms_map = nil)
       selected_fields = selected_hit_fields(plan)
       deserialized = deserialize_fields(document[:fields_json]).slice(*selected_fields)
       fields = cast_fields(deserialized, plan.definition)
@@ -676,7 +722,7 @@ module ActiveSearchActiveRecord
         id: document[:document_id],
         score: score || score_for(document, plan),
         fields: fields,
-        highlights: highlights_for(document, plan)
+        highlights: highlights_for(document, plan, matched_terms_map)
       }
     end
 
@@ -713,7 +759,10 @@ module ActiveSearchActiveRecord
       terms = query_term_texts(plan)
       return documents.to_h { |document| [ document[:id], 0.0 ] } if terms.empty?
 
-      term_rows = Models::Term.where(index_name: plan.index_name, term: terms).pluck(:id, :term, :document_frequency)
+      term_rows = pluck_in_chunks(
+        Models::Term.where(index_name: plan.index_name),
+        :term, terms, :id, :term, :document_frequency
+      )
       if plan.clauses.any?(&:prefix)
         term_rows.concat(prefix_term_rows(plan))
         term_rows.uniq!(&:first)
@@ -723,13 +772,21 @@ module ActiveSearchActiveRecord
       averages = average_lengths(plan.index_name, plan.fields)
       count = document_count(plan)
       document_ids = documents.map { |document| document[:id] }
-      posting_rows = Models::Posting.where(term_id: term_rows.map(&:first), document_row_id: document_ids)
-        .pluck(:term_id, :document_row_id, :field, :term_frequency)
+      term_ids = term_rows.map(&:first)
+      fields = plan.fields.map(&:to_s)
+      posting_rows = []
+      document_ids.each_slice(query_chunk_size) do |doc_slice|
+        term_ids.each_slice(query_chunk_size) do |term_slice|
+          posting_rows.concat(
+            Models::Posting.where(term_id: term_slice, document_row_id: doc_slice, field: fields)
+              .pluck(:term_id, :document_row_id, :field, :term_frequency)
+          )
+        end
+      end
       postings_by_term = posting_rows.group_by(&:first).transform_values do |rows|
         rows.group_by { |row| row[1] }
       end
       lengths = documents.to_h { |document| [ document[:id], JSON.parse(document[:field_lengths_json]) ] }
-      term_by_id = term_rows.to_h { |row| [ row[0], row ] }
 
       document_ids.to_h do |document_id|
         score = term_rows.sum do |term_id, _term, document_frequency|
@@ -758,11 +815,17 @@ module ActiveSearchActiveRecord
       prefixes = plan.clauses.select(&:prefix).flat_map(&:terms).uniq
       return [] if prefixes.empty?
 
-      condition = prefixes.map { "term LIKE ?" }.join(" OR ")
-      patterns = prefixes.map { |prefix| "#{prefix}%" }
-      Models::Term.where(index_name: plan.index_name)
-        .where(condition, *patterns)
-        .pluck(:id, :term, :document_frequency)
+      rows = []
+      prefixes.each_slice(query_chunk_size) do |prefix_slice|
+        condition = prefix_slice.map { "term LIKE ? ESCAPE '\\'" }.join(" OR ")
+        patterns = prefix_slice.map { |prefix| prefix_like_pattern(prefix) }
+        rows.concat(
+          Models::Term.where(index_name: plan.index_name)
+            .where(condition, *patterns)
+            .pluck(:id, :term, :document_frequency)
+        )
+      end
+      rows.uniq(&:first)
     end
 
     def document_count(plan)
