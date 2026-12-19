@@ -11,54 +11,84 @@ ENV["RAILS_ENV"] = "test"
 ActiveSearch.configuration.apply_store_config(adapter: :active_record)
 ActiveSearchActiveRecord.register!
 
-ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: ":memory:")
-ActiveRecord::Base.logger = nil
+def asar_test_database_config
+  db = ENV["ASAR_TEST_DB"]&.strip&.downcase
+  url = ENV["DATABASE_URL"]&.strip
+  url = ENV["ASAR_TEST_DATABASE_URL"]&.strip if url.nil? || url.empty?
 
-ActiveRecord::Schema.define do
-  create_table :active_search_ar_documents do |t|
-    t.string :index_name, null: false
-    t.string :document_id, null: false
-    t.text :fields_json
-    t.text :field_lengths_json
-    t.timestamps
+  case db
+  when "sqlite", "sqlite3"
+    { adapter: "sqlite3", database: ":memory:" }
+  when nil, ""
+    url && !url.empty? ? url : { adapter: "sqlite3", database: ":memory:" }
+  when "postgres", "postgresql", "pg"
+    if url && !url.empty?
+      url
+    else
+      raise "ASAR_TEST_DB=#{db} requires DATABASE_URL or ASAR_TEST_DATABASE_URL"
+    end
+  when "mysql", "mysql2"
+    if url && !url.empty?
+      url
+    else
+      raise "ASAR_TEST_DB=#{db} requires DATABASE_URL or ASAR_TEST_DATABASE_URL"
+    end
+  else
+    raise ArgumentError, "Unsupported ASAR_TEST_DB=#{db.inspect}. Expected sqlite3, postgresql, or mysql2."
   end
-  add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
-
-  create_table :active_search_ar_terms do |t|
-    t.string :index_name, null: false
-    t.string :term, null: false
-    t.integer :document_frequency, null: false, default: 0
-  end
-  add_index :active_search_ar_terms, [ :index_name, :term ], unique: true
-
-  create_table :active_search_ar_postings do |t|
-    t.bigint :term_id, null: false
-    t.bigint :document_row_id, null: false
-    t.string :field, null: false
-    t.integer :term_frequency, null: false
-    t.text :positions_json
-  end
-  add_index :active_search_ar_postings, [ :term_id, :document_row_id, :field ], unique: true
-  add_index :active_search_ar_postings, :document_row_id
-
-  create_table :active_search_ar_field_values do |t|
-    t.bigint :document_row_id, null: false
-    t.string :field, null: false
-    t.string :value_type, null: false
-    t.string :string_value
-    t.bigint :integer_value
-    t.float :float_value
-    t.boolean :boolean_value
-    t.date :date_value
-    t.datetime :datetime_value
-  end
-  add_index :active_search_ar_field_values, [ :field, :string_value, :document_row_id ]
-  add_index :active_search_ar_field_values, [ :field, :integer_value, :document_row_id ]
-  add_index :active_search_ar_field_values, [ :field, :float_value, :document_row_id ]
-  add_index :active_search_ar_field_values, [ :field, :boolean_value, :document_row_id ]
-  add_index :active_search_ar_field_values, [ :field, :date_value, :document_row_id ]
-  add_index :active_search_ar_field_values, [ :field, :datetime_value, :document_row_id ]
 end
+
+def define_asar_test_schema!
+  ActiveRecord::Schema.define do
+    create_table :active_search_ar_documents, force: true do |t|
+      t.string :index_name, null: false
+      t.string :document_id, null: false
+      t.text :fields_json
+      t.text :field_lengths_json
+      t.timestamps
+    end
+    add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
+
+    create_table :active_search_ar_terms, force: true do |t|
+      t.string :index_name, null: false
+      t.string :term, null: false
+      t.integer :document_frequency, null: false, default: 0
+    end
+    add_index :active_search_ar_terms, [ :index_name, :term ], unique: true
+
+    create_table :active_search_ar_postings, force: true do |t|
+      t.bigint :term_id, null: false
+      t.bigint :document_row_id, null: false
+      t.string :field, null: false
+      t.integer :term_frequency, null: false
+      t.text :positions_json
+    end
+    add_index :active_search_ar_postings, [ :term_id, :document_row_id, :field ], unique: true
+    add_index :active_search_ar_postings, :document_row_id
+
+    create_table :active_search_ar_field_values, force: true do |t|
+      t.bigint :document_row_id, null: false
+      t.string :field, null: false
+      t.string :value_type, null: false
+      t.string :string_value
+      t.bigint :integer_value
+      t.float :float_value
+      t.boolean :boolean_value
+      t.date :date_value
+      t.datetime :datetime_value
+    end
+    add_index :active_search_ar_field_values, [ :field, :string_value, :document_row_id ]
+    add_index :active_search_ar_field_values, [ :field, :integer_value, :document_row_id ]
+    add_index :active_search_ar_field_values, [ :field, :float_value, :document_row_id ]
+    add_index :active_search_ar_field_values, [ :field, :boolean_value, :document_row_id ]
+    add_index :active_search_ar_field_values, [ :field, :date_value, :document_row_id ]
+    add_index :active_search_ar_field_values, [ :field, :datetime_value, :document_row_id ]
+  end
+end
+
+ActiveRecord::Base.establish_connection(asar_test_database_config)
+ActiveRecord::Base.logger = nil
+define_asar_test_schema!
 
 class ActiveSearchActiveRecordTest < ActiveSupport::TestCase
   make_my_diffs_pretty!
