@@ -61,7 +61,9 @@ class BulkWriteTest < ActiveSearchActiveRecordTest
       [ :add, [ document("1", { title: "Ruby", content: "Other" }), nil ] ]
     ])
     assert_equal 1, ActiveSearchActiveRecord::Models::Term.find_by(term: "ruby").document_frequency
-    assert_equal 1, ActiveSearchActiveRecord::Models::Posting.where(field: [ "title", "content" ]).count
+    assert_equal 1, ActiveSearchActiveRecord::Models::Term.find_by(term: "other").document_frequency
+    assert_equal 1, ActiveSearchActiveRecord::Models::Posting.joins(:term)
+      .where(active_search_ar_terms: { term: "ruby" }, field: [ "title", "content" ]).count
   end
 
   test "empty flush is a no-op and superseded add leaves no dead term row" do

@@ -16,6 +16,14 @@ result = Article.search("Ruby").results.first
 raise "save was not indexed" unless result == article
 raise "hit score missing" unless result.hit.score.to_f > 0
 
+rel_result = Article.search("Ruby").sort_by_relevance.results.first
+raise "sort_by_relevance failed" unless rel_result == article
+combined_result = Article.search("Ruby").sort_by_relevance.sort(account_id: :desc).results.first
+raise "sort_by_relevance + sort failed" unless combined_result == article
+
+hl_result = Article.search("検索").highlight(content: { snippet: true }).results.first
+raise "snippet: true highlight missing" unless hl_result.hit.highlights[:content]&.include?("<mark>検索</mark>")
+
 article.update!(title: "Python")
 raise "update was not indexed" unless Article.search("Python").results.first == article
 raise "old title remained" unless Article.search("Ruby").results.empty?

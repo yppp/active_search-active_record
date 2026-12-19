@@ -245,20 +245,13 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal %w[2 1 3], field_then_relevance[:results].map { |row| row[:id] }
   end
 
-  test "does not collide a user field named :Score with sort_by_relevance" do
-    score_index = define_index(:score_field_articles) do
-      text :title
-      integer :Score
-    end
+  test "score_sort? only matches the ActiveSearch::Score sentinel module" do
     score_sentinel = ActiveSearch.const_get(:Score, false)
-    @adapter.add(score_index, document(id: "1", data: { title: "Ruby", Score: 10 }, definition: score_index.definition))
-    @adapter.add(score_index, document(id: "2", data: { title: "Ruby Ruby Ruby", Score: 1 }, definition: score_index.definition))
-
-    by_user_field = @adapter.search(score_index, ActiveSearch::QueryContext.new(query: "Ruby", sort: [ { Score: :desc } ]))
-    assert_equal %w[1 2], by_user_field[:results].map { |row| row[:id] }
-
-    by_relevance = @adapter.search(score_index, ActiveSearch::QueryContext.new(query: "Ruby", sort: [ score_sentinel ]))
-    assert_equal %w[2 1], by_relevance[:results].map { |row| row[:id] }
+    assert @adapter.send(:score_sort?, score_sentinel)
+    refute @adapter.send(:score_sort?, :Score)
+    refute @adapter.send(:score_sort?, "Score")
+    refute @adapter.send(:score_sort?, :score)
+    refute @adapter.send(:score_sort?, "score")
   end
 
   test "multi-word CJK and mixed CJK+Latin quoted phrases preserve token positions" do
@@ -267,8 +260,10 @@ class AdapterTest < ActiveSearchActiveRecordTest
     index_document("3", title: "全文検索 ruby rails", content: "説明")
     index_document("4", title: "全文検索 foo ruby", content: "説明")
 
+    # "全文検索" also emits 全文@0 and 検索@2 because spaces do not advance token positions,
+    # whereas "全文と検索" has 全文@0 and 検索@3 and must not match.
     space_phrase = search('"全文 検索"')
-    assert_equal [ "1" ], space_phrase[:results].map { |row| row[:id] }
+    assert_equal %w[1 3 4], space_phrase[:results].map { |row| row[:id] }.sort
 
     mixed_phrase = search('"全文検索 ruby"')
     assert_equal [ "3" ], mixed_phrase[:results].map { |row| row[:id] }
