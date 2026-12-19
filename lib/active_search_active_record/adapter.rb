@@ -488,11 +488,15 @@ module ActiveSearchActiveRecord
       "#{ActiveRecord::Base.sanitize_sql_like(prefix, "\\")}%"
     end
 
+    def prefix_like_sql
+      "term LIKE ? ESCAPE #{ActiveRecord::Base.connection.quote("\\")}"
+    end
+
     def documents_for_clause(plan, clause)
       term_scope = Models::Term.where(index_name: plan.index_name)
       fields = plan.fields.map(&:to_s)
       if clause.prefix
-        term_ids = term_scope.where("term LIKE ? ESCAPE '\\'", prefix_like_pattern(clause.terms.first)).pluck(:id)
+        term_ids = term_scope.where(prefix_like_sql, prefix_like_pattern(clause.terms.first)).pluck(:id)
         return Set.new if term_ids.empty?
 
         return pluck_in_chunks(
@@ -820,7 +824,8 @@ module ActiveSearchActiveRecord
 
       rows = []
       prefixes.each_slice(query_chunk_size) do |prefix_slice|
-        condition = prefix_slice.map { "term LIKE ? ESCAPE '\\'" }.join(" OR ")
+        like_sql = prefix_like_sql
+        condition = prefix_slice.map { like_sql }.join(" OR ")
         patterns = prefix_slice.map { |prefix| prefix_like_pattern(prefix) }
         rows.concat(
           Models::Term.where(index_name: plan.index_name)
