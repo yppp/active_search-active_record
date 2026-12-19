@@ -22,13 +22,14 @@ JAPANESE_TERMS = 1_000
 ENGLISH_ROOT = %w[ruby rails search database index query adapter prototype active record
   postgres mysql sqlite transaction posting field relevance tokenizer].freeze
 JAPANESE_ROOT = %w[全文検索 実装 試験 速度 記録 索引 文書 検索 語句 解析 単語 文字 候補].freeze
+CJK_FIRST = %w[山 川 海 空 風 雨 雪 光 音 色 花 草 木 石 土 火 水 金 銀 鉄 東 西 南 北 春 夏 秋 冬 朝 昼 夕 夜].freeze
+CJK_SECOND = %w[道 駅 店 館 庭 橋 城 塔 港 島 森 林 谷 丘 湖 泉 波 霧 雲 星 月 日 年 時 分 町 村 市 国 県 都 区].freeze
+SYNTHETIC_JAPANESE = CJK_FIRST.product(CJK_SECOND).map(&:join).freeze
 
 ENGLISH_VOCABULARY = (ENGLISH_ROOT + Array.new(ENGLISH_TERMS - ENGLISH_ROOT.length) { |number|
   "english_term_#{number.to_s.rjust(4, '0')}"
 }).freeze
-JAPANESE_VOCABULARY = (JAPANESE_ROOT + Array.new(JAPANESE_TERMS - JAPANESE_ROOT.length) { |number|
-  "日本語語#{number.to_s.rjust(4, '0')}"
-}).freeze
+JAPANESE_VOCABULARY = (JAPANESE_ROOT + SYNTHETIC_JAPANESE.first(JAPANESE_TERMS - JAPANESE_ROOT.length)).freeze
 
 def schema
   ActiveRecord::Schema.define do
@@ -169,25 +170,29 @@ conditions = ActiveSearch::Conditions.new([
   ActiveSearch::Conditions::Condition.new(field: :account_id, value: 1..50)
 ])
 
+japanese_sample_term = JAPANESE_VOCABULARY[42]
 queries = {
-  "Japanese term" => context("日本語語0042"),
+  "Japanese term (#{japanese_sample_term})" => context(japanese_sample_term),
+  "Japanese compound (全文検索)" => context("全文検索"),
   "English term" => context("english_term_0042"),
   "Phrase" => context('"english_term_0042 english_term_0043"'),
   "Text + filter" => context("english_term_0042", conditions: conditions),
   "Filter only" => context(nil, conditions: conditions),
-  "Worst case (legacy high-frequency)" => context("検索")
+  "High-frequency term (検索)" => context("検索")
 }
 
-latencies = queries.transform_values do |query_context|
-  adapter.search(index, query_context)
+match_counts = {}
+latencies = queries.to_h do |name, query_context|
+  warmup = adapter.search(index, query_context)
   values = Array.new(QUERY_RUNS) do
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     response = adapter.search(index, query_context)
     elapsed = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000
-    progress("#{query_context.query.inspect} returned #{response[:total]} in #{elapsed.round(1)}ms")
+    progress("#{name} (#{query_context.query.inspect}) returned #{response[:total]} in #{elapsed.round(1)}ms")
     elapsed
   end
-  values
+  match_counts[name] = warmup[:total]
+  [ name, values ]
 end
 
 row_counts = {
@@ -198,7 +203,6 @@ row_counts = {
 }
 
 result = {
-  prototype: true,
   ruby: RUBY_VERSION,
   rails: Rails.version,
   database: "SQLite #{ActiveRecord::Base.connection.database_version}",
@@ -217,7 +221,7 @@ result = {
   row_counts: row_counts,
   sqlite_file_bytes: File.size(DATABASE_PATH),
   query_latency_ms: latencies.to_h { |name, values|
-    [ name, { p50: percentile(values, 0.50).round(3), p95: percentile(values, 0.95).round(3) } ]
+    [ name, { matches: match_counts[name], p50: percentile(values, 0.50).round(3), p95: percentile(values, 0.95).round(3) } ]
   }
 }
 
