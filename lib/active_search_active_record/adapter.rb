@@ -218,7 +218,7 @@ module ActiveSearchActiveRecord
     end
 
     def upsert_documents(rows)
-      options = { update_only: %i[fields_json field_lengths_json updated_at] }
+      options = { update_only: %i[fields_json field_lengths_json] }
       if ActiveRecord::Base.connection.supports_insert_conflict_target?
         options[:unique_by] = %i[index_name document_id]
       end
