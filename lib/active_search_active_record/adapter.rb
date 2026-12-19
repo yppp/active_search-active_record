@@ -292,10 +292,10 @@ module ActiveSearchActiveRecord
       end
       term_ids.each_slice(100) do |slice|
         cases = slice.map do |term_id|
-          "WHEN #{term_id} THEN #{deltas.fetch(term_id)}"
+          "WHEN #{term_id.to_i} THEN #{deltas.fetch(term_id).to_i}"
         end.join(" ")
         Models::Term.where(id: slice).update_all(
-          "document_frequency = CASE #{cases} ELSE document_frequency END"
+          "document_frequency = CASE id #{cases} ELSE document_frequency END"
         )
       end
     end
@@ -313,11 +313,11 @@ module ActiveSearchActiveRecord
     def apply_term_id_deltas(deltas)
       deltas.each_slice(100) do |slice|
         cases = slice.map do |term_id, delta|
-          "WHEN #{term_id} THEN document_frequency + #{delta.to_i}"
+          "WHEN #{term_id.to_i} THEN document_frequency + #{delta.to_i}"
         end.join(" ")
         ids = slice.map(&:first)
         Models::Term.where(id: ids).update_all(
-          "document_frequency = CASE #{cases} ELSE document_frequency END"
+          "document_frequency = CASE id #{cases} ELSE document_frequency END"
         )
       end
     end
