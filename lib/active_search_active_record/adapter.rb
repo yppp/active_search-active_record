@@ -18,6 +18,8 @@ module ActiveSearchActiveRecord
     ].freeze
 
     INSERT_CHUNK_SIZE = 500
+    QUERY_CHUNK_SIZE = 400
+    DELTA_CHUNK_SIZE = 100
     MAX_WRITE_RETRIES = 3
     SQLITE_BUSY_RETRY_BUDGET = 2.0
     SQLITE_BUSY_INITIAL_BACKOFF = 0.01
@@ -118,11 +120,12 @@ module ActiveSearchActiveRecord
     end
 
     def flush(index, operations, **options)
+      return if operations.empty?
+
       ensure_tables_exist!
       index_name = index.index_name.to_s
       with_write_retry do
         final_documents = {}
-        touched_terms = Set.new
         removed_ids = Set.new
 
         operations.each do |operation, args|
@@ -130,7 +133,6 @@ module ActiveSearchActiveRecord
           when :add
             document, = args
             final_documents[document.id.to_s] = document
-            touched_terms.merge(terms_for(document))
             removed_ids.delete(document.id.to_s)
           when :remove
             id, = args
@@ -139,8 +141,8 @@ module ActiveSearchActiveRecord
           end
         end
 
-        remove_documents(index_name, removed_ids.to_a, preserve_terms: touched_terms)
-        replace_documents(index_name, final_documents.values, preserve_terms: touched_terms)
+        remove_documents(index_name, removed_ids.to_a)
+        replace_documents(index_name, final_documents.values)
       end
       invalidate_field_length_cache(index_name)
     end
@@ -181,24 +183,31 @@ module ActiveSearchActiveRecord
         error.cause&.class&.name == "SQLite3::BusyException"
     end
 
-    def replace_documents(index_name, documents, preserve_terms: Set.new)
+    def replace_documents(index_name, documents)
       return if documents.empty?
 
       payloads = documents.map { |document| document_payload(index_name, document) }
         .sort_by { |payload| [ payload[:index_name], payload[:document_id] ] }
       upsert_documents(payloads)
       doc_ids = payloads.map { |payload| payload[:document_id] }
-      locked_rows = Models::Document.where(index_name: index_name, document_id: doc_ids)
-        .order(:id).lock.pluck(:id, :document_id)
+      locked_rows = pluck_in_chunks(
+        Models::Document.where(index_name: index_name).order(:id).lock,
+        :document_id, doc_ids, :id, :document_id
+      )
       row_ids = locked_rows.to_h { |id, document_id| [ document_id, id ] }
       locked_ids = row_ids.values
 
-      Models::Posting.where(document_row_id: locked_ids).delete_all
-      Models::FieldValue.where(document_row_id: locked_ids).delete_all
+      deltas = Hash.new(0)
+      old_pairs = pluck_in_chunks(Models::Posting.distinct, :document_row_id, locked_ids, :term_id, :document_row_id)
+      old_pairs.each { |term_id, _document_row_id| deltas[term_id] -= 1 }
+
+      delete_in_chunks(Models::Posting, :document_row_id, locked_ids)
+      delete_in_chunks(Models::FieldValue, :document_row_id, locked_ids)
 
       posting_rows = []
       field_value_rows = []
       new_terms = Set.new
+      new_doc_terms = Set.new
 
       documents.each do |document|
         row_id = row_ids.fetch(document.id.to_s)
@@ -209,6 +218,7 @@ module ActiveSearchActiveRecord
           tokens = Tokenizer.tokenize(value)
           tokens.group_by(&:term).each do |term_text, postings|
             new_terms << term_text
+            new_doc_terms << [ term_text, row_id ]
             posting_rows << {
               term_text: term_text,
               document_row_id: row_id,
@@ -221,30 +231,38 @@ module ActiveSearchActiveRecord
         field_value_rows.concat(field_values_for(row_id, document))
       end
 
-      ensure_terms(index_name, new_terms | preserve_terms)
+      ensure_terms(index_name, new_terms)
       term_ids = term_ids_for(index_name, new_terms)
       posting_rows.each { |row| row[:term_id] = term_ids.fetch(row[:term_text]) }
       insert_rows(Models::Posting, posting_rows.map { |row| row.except(:term_text) })
       insert_rows(Models::FieldValue, field_value_rows)
-      recompute_all_frequencies(index_name)
+
+      new_doc_terms.each { |term_text, _row_id| deltas[term_ids.fetch(term_text)] += 1 }
+      deltas.delete_if { |_term_id, delta| delta.zero? }
+      apply_term_id_deltas(deltas)
     end
 
-    def remove_documents(index_name, document_ids, preserve_terms: Set.new)
-      ids = document_ids.map(&:to_s).uniq
+    def remove_documents(index_name, document_ids)
+      ids = document_ids.map(&:to_s).uniq.sort
       return if ids.empty?
 
-      rows = Models::Document.where(index_name: index_name, document_id: ids).order(:id).lock.pluck(:id, :document_id)
+      rows = pluck_in_chunks(
+        Models::Document.where(index_name: index_name).order(:id).lock,
+        :document_id, ids, :id, :document_id
+      )
       return if rows.empty?
 
       row_ids = rows.map(&:first)
-      old_terms = Models::Posting.where(document_row_id: row_ids).distinct.pluck(:term_id, :document_row_id)
-      Models::Posting.where(document_row_id: row_ids).delete_all
-      Models::FieldValue.where(document_row_id: row_ids).delete_all
-      Models::Document.where(id: row_ids).delete_all
+      deltas = Hash.new(0)
+      old_pairs = pluck_in_chunks(Models::Posting.distinct, :document_row_id, row_ids, :term_id, :document_row_id)
+      old_pairs.each { |term_id, _document_row_id| deltas[term_id] -= 1 }
 
-      decrement_frequencies(old_terms)
-      recompute_all_frequencies(index_name)
-      ensure_terms(index_name, preserve_terms)
+      delete_in_chunks(Models::Posting, :document_row_id, row_ids)
+      delete_in_chunks(Models::FieldValue, :document_row_id, row_ids)
+      delete_in_chunks(Models::Document, :id, row_ids)
+
+      deltas.delete_if { |_term_id, delta| delta.zero? }
+      apply_term_id_deltas(deltas)
     end
 
     def document_payload(index_name, document)
@@ -260,7 +278,7 @@ module ActiveSearchActiveRecord
     end
 
     def upsert_documents(rows)
-      options = { update_only: %i[fields_json field_lengths_json] }
+      options = { update_only: %i[fields_json field_lengths_json updated_at] }
       if ActiveRecord::Base.connection.supports_insert_conflict_target?
         options[:unique_by] = %i[index_name document_id]
       end
@@ -269,16 +287,13 @@ module ActiveSearchActiveRecord
       end
     end
 
-    def document_row_ids(index_name, document_ids)
-      Models::Document.where(index_name: index_name, document_id: document_ids)
-        .pluck(:document_id, :id).to_h
-    end
-
     def ensure_terms(index_name, terms)
-      rows = terms.map do |term|
+      sorted_terms = terms.to_a.uniq.sort
+      return if sorted_terms.empty?
+
+      rows = sorted_terms.map do |term|
         { index_name: index_name, term: term, document_frequency: 0 }
       end
-      return if rows.empty?
 
       options = {}
       if ActiveRecord::Base.connection.supports_insert_conflict_target?
@@ -290,17 +305,22 @@ module ActiveSearchActiveRecord
     end
 
     def term_ids_for(index_name, terms)
-      term_list = terms.to_a
+      term_list = terms.to_a.uniq
       return {} if term_list.empty?
 
-      resolved = Models::Term.where(index_name: index_name, term: term_list).pluck(:term, :id).to_h
-      missing = term_list - resolved.keys
+      resolved = pluck_in_chunks(
+        Models::Term.where(index_name: index_name),
+        :term, term_list, :term, :id
+      ).to_h
+      missing = (term_list - resolved.keys).sort
       if missing.any?
         # Re-read with a locking read so REPEATABLE READ snapshots (e.g. MySQL)
         # observe term rows committed concurrently by another writer.
         resolved.merge!(
-          Models::Term.where(index_name: index_name, term: missing)
-            .order(:id).lock.pluck(:term, :id).to_h
+          pluck_in_chunks(
+            Models::Term.where(index_name: index_name).order(:id).lock,
+            :term, missing, :term, :id
+          ).to_h
         )
       end
       resolved
@@ -312,61 +332,14 @@ module ActiveSearchActiveRecord
       end
     end
 
-    def increment_frequencies(index_name, document_terms)
-      deltas = Hash.new(0)
-      document_terms.each_value do |terms|
-        terms.each { |term| deltas[[ index_name, term ]] += 1 }
-      end
-      by_term = deltas.group_by { |(entry_index, term), _delta| entry_index }
-      by_term.each do |entry_index, entries|
-        term_ids = term_ids_for(entry_index, entries.map { |(_index, term), _delta| term })
-        term_deltas = entries.to_h do |(_entry_index, term), delta|
-          [ term_ids.fetch(term), delta ]
-        end
-        apply_term_id_deltas(term_deltas)
-      end
-    end
-
-    def decrement_frequencies(old_terms)
-      deltas = Hash.new(0)
-      old_terms.each do |term_id, _document_row_id|
-        deltas[term_id] += 1
-      end
-      apply_term_id_deltas(deltas)
-    end
-
-    def recompute_frequencies(index_name, term_ids)
-      return if term_ids.empty?
-
-      counts = Models::Posting.where(term_id: term_ids).distinct.pluck(:term_id, :document_row_id)
-        .group_by(&:first).transform_values(&:length)
-      deltas = term_ids.to_h do |term_id|
-        [ term_id, counts.fetch(term_id, 0) ]
-      end
-      term_ids.each_slice(100) do |slice|
-        cases = slice.map do |term_id|
-          "WHEN #{term_id.to_i} THEN #{deltas.fetch(term_id).to_i}"
-        end.join(" ")
-        Models::Term.where(id: slice).update_all(
-          "document_frequency = CASE id #{cases} ELSE document_frequency END"
-        )
-      end
-    end
-
-    def recompute_all_frequencies(index_name)
-      counts = Models::Posting.joins(:term)
-        .where(active_search_ar_terms: { index_name: index_name })
-        .distinct.pluck(:term_id, :document_row_id)
-        .group_by(&:first).transform_values(&:length)
-      Models::Term.where(index_name: index_name).find_each do |term|
-        term.update_columns(document_frequency: counts.fetch(term.id, 0))
-      end
-    end
-
     def apply_term_id_deltas(deltas)
-      deltas.each_slice(100) do |slice|
+      return if deltas.empty?
+
+      deltas.sort_by(&:first).each_slice(DELTA_CHUNK_SIZE) do |slice|
         cases = slice.map do |term_id, delta|
-          "WHEN #{term_id.to_i} THEN document_frequency + #{delta.to_i}"
+          delta = delta.to_i
+          expression = delta >= 0 ? "document_frequency + #{delta}" : "document_frequency - #{delta.abs}"
+          "WHEN #{term_id.to_i} THEN #{expression}"
         end.join(" ")
         ids = slice.map(&:first)
         Models::Term.where(id: ids).update_all(
@@ -375,18 +348,27 @@ module ActiveSearchActiveRecord
       end
     end
 
-    def reset_frequencies(term_ids)
-      return if term_ids.empty?
-
-      Models::Term.where(id: term_ids).update_all(document_frequency: 0)
+    def query_chunk_size
+      QUERY_CHUNK_SIZE
     end
 
-    def terms_for(document)
-      document.search_fields.each_with_object(Set.new) do |field, terms|
-        value = document.data[field]
-        next unless value.is_a?(String)
+    def pluck_in_chunks(scope, column, values, *pluck_columns)
+      list = values.to_a
+      return [] if list.empty?
 
-        Tokenizer.tokenize(value).each { |token| terms << token.term }
+      results = []
+      list.each_slice(query_chunk_size) do |slice|
+        results.concat(scope.where(column => slice).pluck(*pluck_columns))
+      end
+      results
+    end
+
+    def delete_in_chunks(scope, column, values)
+      list = values.to_a
+      return if list.empty?
+
+      list.each_slice(query_chunk_size) do |slice|
+        scope.where(column => slice).delete_all
       end
     end
 
