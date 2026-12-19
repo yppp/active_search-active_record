@@ -671,7 +671,10 @@ module ActiveSearchActiveRecord
       return documents.to_h { |document| [ document[:id], 0.0 ] } if terms.empty?
 
       term_rows = Models::Term.where(index_name: plan.index_name, term: terms).pluck(:id, :term, :document_frequency)
-      term_rows.concat(prefix_term_rows(plan)) if plan.clauses.any?(&:prefix)
+      if plan.clauses.any?(&:prefix)
+        term_rows.concat(prefix_term_rows(plan))
+        term_rows.uniq!(&:first)
+      end
       return documents.to_h { |document| [ document[:id], 0.0 ] } if term_rows.empty?
 
       averages = average_lengths(plan.index_name, plan.fields)
@@ -709,11 +712,14 @@ module ActiveSearchActiveRecord
     end
 
     def prefix_term_rows(plan)
-      prefixes = plan.clauses.select(&:prefix).flat_map(&:terms)
+      prefixes = plan.clauses.select(&:prefix).flat_map(&:terms).uniq
       return [] if prefixes.empty?
 
+      condition = prefixes.map { "term LIKE ?" }.join(" OR ")
+      patterns = prefixes.map { |prefix| "#{prefix}%" }
       Models::Term.where(index_name: plan.index_name)
-        .where("term LIKE ?", "#{prefixes.first}%").pluck(:id, :term, :document_frequency)
+        .where(condition, *patterns)
+        .pluck(:id, :term, :document_frequency)
     end
 
     def document_count(plan)

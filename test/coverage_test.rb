@@ -98,6 +98,21 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_operator search("prog*")[:results].first[:score], :>, 0
   end
 
+  test "prefix scoring includes terms matching every prefix clause" do
+    index_document("1", title: "Programming Alpha", content: "Text")
+    index_document("2", title: "Programming Guide", content: "Text")
+
+    results = search("prog* guid*", operator: :or)[:results]
+    scores = results.to_h { |row| [ row[:id], row[:score] ] }
+
+    assert_equal "2", results.first[:id]
+    assert_operator scores["2"], :>, scores["1"]
+
+    single_prefix_score = search("prog*")[:results].find { |row| row[:id] == "2" }[:score]
+    overlapping_prefix_score = search("pro* prog*")[:results].find { |row| row[:id] == "2" }[:score]
+    assert_in_delta single_prefix_score, overlapping_prefix_score, 1e-9
+  end
+
   test "delete of a missing document is a no-op" do
     assert_nil @adapter.remove(@index, "absent")
     assert_equal 0, ActiveSearchActiveRecord::Models::Document.count

@@ -175,10 +175,13 @@ class AdapterTest < ActiveSearchActiveRecordTest
   end
 
   test "highlights English Japanese and HTML" do
-    index_document("1", title: "<script>x</script> Ruby", content: "全文検索")
+    index_document("1", title: "<script>x</script> <mark>fake</mark> Ruby", content: "全文検索")
     highlights = search("Ruby", highlight_opts: ActiveSearch::Highlighting::Options.new(true))[:results].first[:highlights]
     refute_includes highlights[:title], "<script>"
+    assert_includes highlights[:title], "&lt;script&gt;x&lt;/script&gt;"
+    assert_includes highlights[:title], "&lt;mark&gt;fake&lt;/mark&gt;"
     assert_includes highlights[:title], "<mark>Ruby</mark>"
+    assert highlights[:title].html_safe?
     refute_includes highlights, :content
 
     japanese_highlights = search("検索", highlight_opts: ActiveSearch::Highlighting::Options.new(true))[:results].first[:highlights]
