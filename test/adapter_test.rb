@@ -73,6 +73,15 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal 1, search("検")[:total]
   end
 
+  test "keeps diacritic and kana variants as distinct terms" do
+    index_document("1", title: "か", content: "café")
+    index_document("2", title: "が", content: "cafe")
+    assert_equal [ "1" ], search("か")[:results].map { |row| row[:id] }
+    assert_equal [ "2" ], search("が")[:results].map { |row| row[:id] }
+    assert_equal [ "1" ], search("café")[:results].map { |row| row[:id] }
+    assert_equal [ "2" ], search("cafe")[:results].map { |row| row[:id] }
+  end
+
   test "no match returns empty results" do
     index_document("1", title: "Ruby", content: "Programming")
     assert_equal 0, search("Python")[:total]

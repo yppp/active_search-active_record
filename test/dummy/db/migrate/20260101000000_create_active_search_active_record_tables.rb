@@ -12,7 +12,9 @@ class CreateActiveSearchActiveRecordTables < ActiveRecord::Migration[8.1]
 
     create_table :active_search_ar_terms do |t|
       t.string :index_name, null: false
-      t.string :term, null: false
+      term_options = { null: false }
+      term_options[:collation] = "utf8mb4_bin" if connection.adapter_name.match?(/mysql/i)
+      t.string :term, **term_options
       t.integer :document_frequency, null: false, default: 0
     end
     add_index :active_search_ar_terms, [ :index_name, :term ], unique: true,
