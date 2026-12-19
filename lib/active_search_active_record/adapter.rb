@@ -865,17 +865,20 @@ module ActiveSearchActiveRecord
       weights[field.to_sym] || weights[field.to_s] || 1.0
     end
 
-    def highlights_for(document, plan)
+    def highlights_for(document, plan, matched_terms_map = nil)
       return {} unless plan.highlight_opts
 
       fields = ActiveSearch::Highlighting.fields_for(plan.fields.map(&:to_s), plan.highlight_opts)
       document_fields = deserialize_fields(document[:fields_json])
+      matched_terms_map ||= preload_matched_terms([ document ], plan)
+
       fields.each_with_object({}) do |field, highlights|
         text = document_fields[field.to_sym]
         next unless text.is_a?(String)
 
-        matched_terms = matching_terms_in_field(plan, field.to_s, document[:id])
-        next if matched_terms.empty?
+        matched_terms = matched_terms_map[[ document[:id], field.to_s ]]
+        next if matched_terms.nil? || matched_terms.empty?
+
         marked = mark_matches(text, matched_terms)
         field_options = plan.highlight_opts.for_field(field.to_sym)
         marked = snippet(marked, field_options) if field_options.snippet?
@@ -884,62 +887,221 @@ module ActiveSearchActiveRecord
       end
     end
 
-    def matching_terms_in_field(plan, field, document_id)
-      plan.clauses.flat_map do |clause|
-        if clause.prefix
-          prefix = clause.terms.first
-          Models::Term.where(index_name: plan.index_name)
-            .where("term LIKE ?", "#{prefix}%")
-            .joins(:postings)
-            .where(postings: { document_row_id: document_id, field: field })
-            .pluck(:term)
-        else
-          clause.terms.select do |term|
-            Models::Posting.joins(:term)
-              .where(term_id: Models::Term.where(index_name: plan.index_name, term: term).select(:id),
-                document_row_id: document_id, field: field)
-              .exists?
-          end
+    def preload_matched_terms(documents, plan)
+      return {} if !plan.highlight_opts || documents.empty?
+
+      fields = ActiveSearch::Highlighting.fields_for(plan.fields.map(&:to_s), plan.highlight_opts).map(&:to_s)
+      return {} if fields.empty?
+
+      exact_terms = plan.clauses.reject(&:prefix).flat_map(&:terms).uniq
+      term_ids = exact_terms.empty? ? [] : pluck_in_chunks(
+        Models::Term.where(index_name: plan.index_name),
+        :term, exact_terms, :id
+      )
+      if plan.clauses.any?(&:prefix)
+        term_ids.concat(prefix_term_rows(plan).map(&:first))
+        term_ids.uniq!
+      end
+      return {} if term_ids.empty?
+
+      doc_ids = documents.map { |document| document[:id] }
+      matched = Hash.new { |hash, key| hash[key] = [] }
+      doc_ids.each_slice(query_chunk_size) do |doc_slice|
+        term_ids.each_slice(query_chunk_size) do |term_slice|
+          Models::Posting.joins(:term)
+            .where(term_id: term_slice, document_row_id: doc_slice, field: fields)
+            .pluck(:document_row_id, :field, "active_search_ar_terms.term")
+            .each do |doc_id, field, term|
+              matched[[ doc_id, field ]] << term
+            end
         end
-      end.uniq
+      end
+      matched.transform_values!(&:uniq)
+      matched
     end
 
     def snippet(marked, field_options)
       case field_options.snippet_unit
       when :words
-        words = marked.split(/\s+/)
-        return marked if words.length <= field_options.snippet_value
-
-        center = words.index { |word| word.include?(ActiveSearch::Highlighting::STORE_OPEN_MARKER) } || 0
-        start = [ center - field_options.snippet_value / 2, 0 ].max
-        finish = [ start + field_options.snippet_value, words.length ].min
-        selected = words[start...finish].join(" ")
-        selected = "#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS} #{selected}" if start.positive?
-        selected = "#{selected} #{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}" if finish < words.length
-        selected
-      when :characters
-        characters = field_options.snippet_value
-        return marked if marked.length <= characters
-
-        center = marked.index(ActiveSearch::Highlighting::STORE_OPEN_MARKER) || 0
-        start = [ center - characters / 2, 0 ].max
-        finish = [ start + characters, marked.length ].min
-        selected = marked[start...finish]
-        selected = "#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS} #{selected}" if start.positive?
-        selected = "#{selected} #{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}" if finish < marked.length
-        selected
+        word_snippet(marked, snippet_words_for(field_options))
+      when :characters, :default
+        character_snippet(marked, snippet_chars_for(field_options))
       else
         marked
       end
     end
 
-    def mark_matches(text, terms)
-      terms.each do |term|
-        text = text.gsub(/#{Regexp.escape(term)}/i) do |match|
-          "#{ActiveSearch::Highlighting::STORE_OPEN_MARKER}#{match}#{ActiveSearch::Highlighting::STORE_CLOSE_MARKER}"
+    def word_snippet(marked, word_count)
+      words = marked.split(/\s+/)
+      return marked if words.length <= word_count
+
+      open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
+      center = words.index { |word| word.include?(open_marker) } || 0
+      start = [ center - word_count / 2, 0 ].max
+      finish = [ start + word_count, words.length ].min
+      selected = balance_markers(words[start...finish].join(" "))
+      selected = "#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS} #{selected}" if start.positive?
+      selected = "#{selected} #{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}" if finish < words.length
+      selected
+    end
+
+    def character_snippet(marked, characters)
+      open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
+      close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
+
+      plain_length = 0
+      center = nil
+      marked.each_char do |char|
+        if char == open_marker
+          center ||= plain_length
+        elsif char != close_marker
+          plain_length += 1
         end
       end
-      text
+      return marked if plain_length <= characters
+
+      center ||= 0
+      start = [ center - characters / 2, 0 ].max
+      finish = [ start + characters, plain_length ].min
+      start = [ finish - characters, 0 ].max if finish - start < characters && start.positive?
+
+      selected = +""
+      position = 0
+      in_mark = false
+      started_mark = false
+
+      marked.each_char do |char|
+        if char == open_marker
+          in_mark = true
+          if position >= start && position < finish
+            selected << open_marker
+            started_mark = true
+          end
+        elsif char == close_marker
+          if started_mark
+            selected << close_marker
+            started_mark = false
+          end
+          in_mark = false
+        else
+          if position >= start && position < finish
+            if in_mark && !started_mark
+              selected << open_marker
+              started_mark = true
+            end
+            selected << char
+          end
+          position += 1
+        end
+      end
+      selected << close_marker if started_mark
+
+      selected = "#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}#{selected}" if start.positive?
+      selected = "#{selected}#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}" if finish < plain_length
+      selected
+    end
+
+    def balance_markers(text)
+      open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
+      close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
+      in_mark = false
+      saw_open = false
+      balanced = +""
+
+      text.each_char do |char|
+        if char == open_marker
+          saw_open = true
+          unless in_mark
+            balanced << open_marker
+            in_mark = true
+          end
+        elsif char == close_marker
+          if in_mark
+            balanced << close_marker
+            in_mark = false
+          elsif !saw_open
+            balanced.prepend(open_marker)
+            balanced << close_marker
+            saw_open = true
+          end
+        else
+          balanced << char
+        end
+      end
+      balanced << close_marker if in_mark
+      balanced
+    end
+
+    def mark_matches(text, terms)
+      open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
+      close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
+      clean = text.delete("#{open_marker}#{close_marker}")
+      return clean if terms.empty?
+
+      normalized, raw_starts, raw_ends = normalize_with_offsets(clean)
+      intervals = []
+      terms.each do |term|
+        next if term.empty?
+
+        escaped = Regexp.escape(term)
+        if Tokenizer::CJK.match?(term)
+          term_length = term.length
+          normalized.scan(/(?=#{escaped})/) do
+            match_start = Regexp.last_match.begin(0)
+            match_end = match_start + term_length
+            intervals << [ raw_starts[match_start], raw_ends[match_end - 1] ] if match_end <= raw_starts.length
+          end
+        else
+          pattern = /(?<![\p{Latin}\p{Nd}])#{escaped}(?![\p{Latin}\p{Nd}])/
+          normalized.scan(pattern) do
+            match_start, match_end = Regexp.last_match.offset(0)
+            intervals << [ raw_starts[match_start], raw_ends[match_end - 1] ] if match_end > match_start
+          end
+        end
+      end
+      return clean if intervals.empty?
+
+      merged = merge_intervals(intervals)
+      chars = clean.chars
+      result = +""
+      cursor = 0
+      merged.each do |start_index, end_index|
+        result << chars[cursor...start_index].join if start_index > cursor
+        result << open_marker << chars[start_index...end_index].join << close_marker
+        cursor = end_index
+      end
+      result << chars[cursor..].join if cursor < chars.length
+      result
+    end
+
+    def normalize_with_offsets(text)
+      normalized = +""
+      raw_starts = []
+      raw_ends = []
+      raw_index = 0
+      text.each_char do |char|
+        norm = char.unicode_normalize(:nfkc).downcase
+        norm.each_char do |norm_char|
+          normalized << norm_char
+          raw_starts << raw_index
+          raw_ends << raw_index + 1
+        end
+        raw_index += 1
+      end
+      [ normalized, raw_starts, raw_ends ]
+    end
+
+    def merge_intervals(intervals)
+      sorted = intervals.sort_by { |start_index, end_index| [ start_index, end_index ] }
+      merged = [ sorted.first.dup ]
+      sorted.drop(1).each do |start_index, end_index|
+        if start_index <= merged.last[1]
+          merged.last[1] = end_index if end_index > merged.last[1]
+        else
+          merged << [ start_index, end_index ]
+        end
+      end
+      merged
     end
   end
 end
