@@ -1,5 +1,4 @@
 require "active_search"
-require "active_support/core_ext/module/attribute_accessors"
 
 module ActiveSearchActiveRecord
   class Railtie < Rails::Railtie
