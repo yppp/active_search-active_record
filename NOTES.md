@@ -42,9 +42,10 @@
 
 - BM25 scoring and phrase/highlight processing remain in Ruby and scale with the candidate set. A very common term can still make a query expensive.
 - Filter-only queries scan document and field-value rows rather than compiling all filter predicates into one SQL query.
-- The corpus generator is synthetic. Its vocabulary and distribution are more realistic than the original benchmark, but it does not model a production corpus or natural-language frequency tables.
-- The implementation has only been exercised on SQLite. Portability across PostgreSQL and MySQL is a design goal, not a tested claim.
-- Concurrent same-document replacement has not been tested with multiple database connections.
+- The benchmark corpus is synthetic. Its vocabulary and distribution are more realistic than the original benchmark, but it does not model a production corpus or natural-language frequency tables.
+- Performance benchmarks have only been measured on SQLite, not on PostgreSQL or MySQL.
+- MySQL `REPEATABLE-READ` caveat: `recompute_all_frequencies` uses a plain `SELECT DISTINCT`, so a writer inside an outer transaction with an earlier snapshot may temporarily write a stale `document_frequency` until the next write.
+- PostgreSQL deadlock-in-outer-transaction caveat: a real `PG::TRDeadlockDetected` aborts the entire transaction block rather than just a savepoint; `with_write_retry` recovers cleanly at top-level transactions (the normal `after_commit` / direct `adapter.add` path).
 
 ## 2026-12-19 — Codex review fixes
 
@@ -60,3 +61,86 @@
 - `bundle install` could not run the test suite in this environment (Ruby 3.2.3; lockfile generated with Bundler 4.0.20 / Ruby 4.0.10 / Rails 8.1.4.1): Bundler reported `The path '/home/hatch/workspace/active-search-active-record/rails-active_search-ref' does not exist.` because the reference checkout sits at `../../rails-active_search-ref` here rather than `../rails-active_search-ref`. `Gemfile` and `Gemfile.lock` were left unchanged to preserve compatibility with the canonical verification environment.
 - Syntax checks (`ruby -c`) passed for all changed Ruby files: `lib/active_search_active_record/adapter.rb`, `test/adapter_test.rb`, and `test/coverage_test.rb`.
 - Full test suite (`bundle exec rake test`) was **not** executed here and must be run on the canonical environment.
+
+## 2026-12-19 — multi-database portability and concurrency verification
+
+### Environment
+
+- Canonical box: Ruby 4.0.10 (`aarch64-linux`), Bundler 4.0.20, Rails/ActiveRecord 8.1.4.1, `pg 1.7.1`, `mysql2 0.5.7`, `sqlite3 2.10.2`.
+- Throwaway Docker containers (stopped and removed after verification):
+  - `asar-pg`: `postgres:16-alpine` (PostgreSQL 16.16) on `127.0.0.1:55440`.
+  - `asar-mysql`: `mysql:8.0` (MySQL 8.0.46) on `127.0.0.1:33340`.
+- Build prerequisites installed via apt on the box to compile `mysql2-0.5.7`: `default-libmysqlclient-dev 1.1.0build1` (pulled `libmysqlclient-dev 8.0.46-0ubuntu0.24.04.6`, `libmysqlclient21`, `libzstd-dev`, `mysql-common`). `libpq-dev` and `pg 1.7.1` were already installed.
+
+### Commands
+
+```sh
+# SQLite (default, :memory: for main suite; temp file DB for concurrency_test.rb)
+bundle exec rake test
+
+# PostgreSQL 16.16
+ASAR_TEST_DB=postgresql DATABASE_URL="postgresql://asar:asar_test_pw@127.0.0.1:55440/asar_test" bundle exec rake test
+
+# MySQL 8.0.46
+ASAR_TEST_DB=mysql2 DATABASE_URL="mysql2://asar:asar_test_pw@127.0.0.1:33340/asar_test" bundle exec rake test
+```
+
+### Suite results
+
+| Stage | SQLite | PostgreSQL 16.16 | MySQL 8.0.46 |
+| --- | --- | --- | --- |
+| Baseline (before adapter fixes) | 56 runs, 166 assertions, 0F/0E/0S | 56 runs, 44 assertions, 1F/44E/0S (`multiple assignments to same column "updated_at"`) | 56 runs, 166 assertions, 0F/0E/0S |
+| After `upsert_all` fix (+ `concurrency_test.rb`) | 58 runs, 528 assertions, 0F/0E/0S | 58 runs, 46 assertions, 2F/45E/0S (`argument of CASE/WHEN must be type boolean`) | 58 runs, 528 assertions, 0F/0E/0S |
+| After `CASE id` fix | 58 runs, 528 assertions, 0F/0E/0S | 58 runs, 528 assertions, 0F/0E/0S | 58 runs, 528 assertions, 0F/0E/0S |
+| Final (after all fixes + regression tests) | 61 runs, 536 assertions, 0F/0E/1S* | 61 runs, 540 assertions, 0F/0E/0S | 61 runs, 540 assertions, 0F/0E/0S |
+
+\* The 1 skip on SQLite is the MVCC `REPEATABLE-READ` prior-snapshot test (`concurrent writer inside a transaction with a prior snapshot resolves shared terms`), which cannot run on SQLite because an open transaction holds a database-level lock across threads.
+
+The real install generator migration (`CreateActiveSearchActiveRecordTables`) was also tested UP and DOWN cleanly on both PostgreSQL 16.16 (`terms.term` collation `nil`) and MySQL 8.0.46 (`terms.term` collation `"utf8mb4_bin"`).
+
+### Concurrency test design and outcomes
+
+`test/concurrency_test.rb` runs two threads holding distinct Active Record connections and distinct database backend connections (`pg_backend_pid()` on PostgreSQL, `CONNECTION_ID()` on MySQL, distinct `raw_connection` objects on a temp SQLite file), synchronized per round with a barrier for 20 rounds each writing distinct content to `"shared-1"`. It tests both seeded (existing row) and unseeded (initial insert race) cases, asserts zero escaping exceptions, and verifies a single coherent final version (unique winning terms searchable, all 39 losing terms absent with `document_frequency == 0`, zero orphan postings or field values, and exact `document_frequency` across all term rows).
+
+Multi-thread stress test results (instrumented with retry counter):
+
+- **Before in-place replacement (delete + reinsert doc row)**:
+  - PostgreSQL 2t×40r (seeded): 9.65 s, `retries=40`, `docs=1 orph=0 df_bad=0`, `escaped=0` (`PG::UniqueViolation` on every contended round).
+  - PostgreSQL 2t×40r (unseeded): 9.48 s, `retries=40`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - PostgreSQL 4t×25r (unseeded): 14.64 s, `retries=146`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - PostgreSQL 4t×25r (with deletes): 13.28 s, `retries=127`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - PostgreSQL 6t×10r (unseeded): **5/6 threads escaped** with `ActiveRecord::RecordNotUnique` (`PG::UniqueViolation`), exhausting `MAX_WRITE_RETRIES = 3`.
+  - MySQL 2t×40r (seeded): 10.86 s, `retries=0`, `escaped=0`.
+  - MySQL 2t×40r (unseeded): 10.65 s, `retries=1` (`ActiveRecord::Deadlocked`), `escaped=0`.
+  - MySQL 4t×25r (unseeded): 15.33 s, `retries=2` (`ActiveRecord::Deadlocked`), `escaped=0`.
+  - MySQL 4t×25r (with deletes): 14.21 s, `retries=0`, `escaped=0`.
+  - SQLite (`timeout: 5000`, `timeout: 10`, `timeout: 0`): all `retries=0`, `escaped=0`, `docs=1 orph=0 df_bad=0` in the barrier loop.
+- **Controlled SQLite write-lock contention probe** (connection 1 holds `BEGIN IMMEDIATE` write transaction while connection 2 calls `adapter.add`):
+  - `timeout=0ms`: failed in 6 ms with `ActiveRecord::StatementTimeout` (`cause=SQLite3::BusyException: database is locked`) — **not** matched by `CONCURRENCY_ERRORS` (`[RecordNotUnique, Deadlocked]`).
+  - `timeout=50ms`: failed in 52 ms with `ActiveRecord::StatementTimeout` (`cause=SQLite3::BusyException`).
+  - `timeout=5000ms` (Rails default): waited 261 ms (holder released at 200 ms) and succeeded.
+- **After in-place replacement + `term_ids_for` locking re-read**:
+  - PostgreSQL 2t×40r (seeded): 5.22 s, `retries=0`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - PostgreSQL 4t×25r (unseeded): 7.24 s, `retries=0`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - PostgreSQL 6t×10r (unseeded): 3.38 s, `retries=0`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - MySQL 2t×40r (seeded): 6.17 s, `retries=0`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - MySQL 2t×40r (unseeded): 6.08 s, `retries=0`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - MySQL 4t×25r (unseeded): 8.53 s, `retries=0`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - MySQL 4t×25r (with deletes): 8.40 s, `retries=0`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+  - MySQL 6t×10r (unseeded): 4.23 s, `retries=0`, `docs=1 orph=0 df_bad=0`, `escaped=0`.
+
+### Defects found and fixed
+
+1. **PostgreSQL `upsert_all` duplicate `updated_at` assignment** (`PG::SyntaxError`): Rails 8.1 automatically manages `updated_at` in `upsert_all` when `record_timestamps` is true; passing `:updated_at` in `update_only:` emitted a duplicate assignment rejected by PostgreSQL (silently accepted by SQLite and MySQL). Removed `:updated_at` from `update_only:`.
+2. **PostgreSQL `CASE WHEN <term_id>` type mismatch** (`PG::DatatypeMismatch`): `recompute_frequencies` and `apply_term_id_deltas` omitted the column operand in `CASE`, writing `CASE WHEN 1 THEN ...` instead of `CASE id WHEN 1 THEN ...`. PostgreSQL rejected it; SQLite and MySQL silently treated non-zero integers as truthy (matching the first branch). Fixed both to `CASE id WHEN #{term_id.to_i} THEN ...`.
+3. **PostgreSQL delete-then-reinsert race exhausting retries**: `write` and `flush` deleted the document row and inserted a new row with a new `id`. Under PostgreSQL READ COMMITTED, waiters on `SELECT ... FOR UPDATE` received 0 rows after the delete committed, skipped deleting postings, upserted onto the replacement `id`, and hit `PG::UniqueViolation` on every contended round (exhausting `MAX_WRITE_RETRIES = 3` at 6 threads). Changed `write`/`flush`/`replace_documents` to upsert in deterministic `[index_name, document_id]` order, lock the row(s) with `.order(:id).lock`, and replace postings and field values in place.
+4. **SQLite `SQLite3::BusyException` not rescued by `with_write_retry`**: Active Record 8.1 wraps `SQLite3::BusyException` as `ActiveRecord::StatementTimeout`. Added a narrow `sqlite_busy_error?` check (matching `ActiveRecord::StatementTimeout` with `cause.class.name == "SQLite3::BusyException"`) with a short bounded backoff (`0.01 * attempts` seconds, still bounded by `MAX_WRITE_RETRIES = 3`), without retrying generic `StatementTimeout` errors. SQLite's `timeout:` (default 5000 ms in Rails) remains recommended.
+5. **MySQL 8.0 default `utf8mb4_0900_ai_ci` collation crashing Japanese/accented indexing**: Under `utf8mb4_0900_ai_ci`, `か`/`が`, `は`/`ば`/`ぱ`, `あ`/`ア`, and `café`/`cafe` collide in the unique index on `active_search_ar_terms.term`, causing `term_ids.fetch(...)` to raise `KeyError` (`key not found: "が"`, `key not found: "cafe"`). Set `collation: "utf8mb4_bin"` on `active_search_ar_terms.term` when running on MySQL in the migration template, dummy migration, and test schema; added a regression test.
+6. **MySQL `REPEATABLE-READ` snapshot hiding concurrently committed shared terms**: Under MySQL's default `REPEATABLE-READ`, if a transaction already held an MVCC snapshot (from an earlier query or schema introspection), `INSERT ... ON DUPLICATE KEY UPDATE` followed by a plain `SELECT` in `term_ids_for` could not see a concurrently committed shared term, raising `KeyError: key not found: "shared"`. Added a locking re-read fallback (`.order(:id).lock`) only for terms missing from the initial `SELECT`, and added a regression test.
+
+### Still unverified / open caveats
+
+- `recompute_all_frequencies` runs a plain `SELECT DISTINCT` (PostgreSQL forbids `FOR UPDATE` with `DISTINCT`), so on MySQL `REPEATABLE-READ`, a writer inside an outer transaction that already took a snapshot can briefly write a stale `document_frequency` until the next write.
+- A real PostgreSQL `PG::TRDeadlockDetected` inside an *outer* caller transaction aborts the whole transaction rather than only the savepoint; `with_write_retry` recovers cleanly at top-level transactions.
+- MariaDB, older PostgreSQL/MySQL versions, multi-process deployments, and PostgreSQL/MySQL performance benchmarks have not been tested.
+- Local copy `Gemfile` / `Gemfile.lock` were not re-bundled here because of the local Ruby 3.2.3 / reference-path difference noted above; Bundler resolved cleanly on the box (Ruby 4.0.10).

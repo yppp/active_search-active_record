@@ -206,8 +206,17 @@ engine.
 - The postings table grows with token occurrences and fields. Its unique key
   is `[term_id, document_row_id, field]`, and term rows remain after their
   document frequency reaches zero.
-- This prototype has been exercised with SQLite. The implementation uses
-  ordinary Active Record operations, but other databases have not been tested.
+- The test suite and multi-connection same-document concurrency tests have been
+  verified on SQLite, PostgreSQL 16.16, and MySQL 8.0.46 (with `utf8mb4_bin` on
+  `active_search_ar_terms.term`, applied automatically by the generator
+  migration on MySQL). Other databases and versions (such as MariaDB or older
+  PostgreSQL/MySQL releases) have not been tested, and performance benchmarks
+  have only been measured on SQLite.
+- On SQLite, configure a `timeout` (Rails defaults to 5000 ms) for concurrent
+  writers; bounded retries in the adapter only handle brief lock windows. On
+  MySQL under `REPEATABLE-READ`, calling the adapter inside an outer
+  transaction that already ran queries can briefly leave `document_frequency`
+  stale until the next write.
 
 ## Why it might belong upstream
 
