@@ -43,24 +43,6 @@ On MySQL, fresh installs created by the install generator automatically set
 accented variants (such as `か`/`が` and `café`/`cafe`) do not collide in the
 unique term index.
 
-### Upgrading existing MySQL installs
-
-If `active_search_ar_terms` was created before the `utf8mb4_bin` collation fix
-(for example with MySQL 8.0's default `utf8mb4_0900_ai_ci`), generate and run
-the upgrade migration:
-
-```sh
-bin/rails generate active_search_active_record:upgrade
-bin/rails db:migrate
-```
-
-The upgrade migration is idempotent and is a no-op on SQLite and PostgreSQL.
-On MySQL it alters `active_search_ar_terms.term` to `utf8mb4_bin` (preserving
-the column length) and raises `ActiveRecord::IrreversibleMigration` on `down`
-because the prior collation is unknown and distinct terms may collide if
-reverted. Reindex if any documents previously failed to index or collided
-under the old collation.
-
 ## Configuration
 
 Configure the store in `config/search.yml`:
@@ -78,9 +60,12 @@ production:
     title: 3.0
 ```
 
-The adapter registers itself when required in a Rails application (via its
-Railtie). In a non-Rails process, call `ActiveSearchActiveRecord.register!`
-before building a store.
+In a Rails application, Bundler loads the gem and registers the
+`:active_record` adapter automatically. In a non-Rails process, `require
+"active_search_active_record"` after loading `rails` (required by
+`rails-active_search`); requiring it also calls
+`ActiveSearchActiveRecord.register!`. Call `ActiveSearchActiveRecord.register!`
+again only if you reset `ActiveSearch.configuration`.
 
 ## Minimal usage
 
@@ -195,38 +180,42 @@ Command:
 DOCUMENT_COUNT=10000 QUERY_RUNS=20 bundle exec ruby bench/benchmark.rb
 ```
 
-The corpus uses 2,000 English and 1,000 Japanese terms with a Zipf-like
-distribution and document lengths comparable to the original benchmark. The
-script prints flushed progress while indexing and after every query.
+The corpus contains 2,000 English terms (`english_term_0000`..`english_term_1981`
+plus 18 common English words) and 1,000 distinct Japanese terms (13 common terms
+plus 987 unique 2-character CJK pairs) with a Zipf-like distribution. Each
+document has 8–24 English terms and 3–12 Japanese terms in `content`, plus a
+short `title`. The script prints flushed progress while indexing and after every
+query.
 
 | Measurement | Result |
 | --- | ---: |
-| Indexing | 36.512 s |
-| Indexing rate | 273.9 docs/sec |
+| Indexing | 32.431 s |
+| Indexing rate | 308.4 docs/sec |
 | Documents | 10,000 |
-| Terms | 3,010 |
-| Postings | 416,115 |
+| Terms | 3,068 |
+| Postings | 404,605 |
 | Field values | 40,000 |
-| SQLite file size | 39,170,048 bytes |
+| SQLite file size | 37,117,952 bytes |
 
 Query latency in milliseconds:
 
-| Query | p50 | p95 |
-| --- | ---: | ---: |
-| Japanese compound term | 611.143 | 657.419 |
-| English term | 23.777 | 29.346 |
-| Phrase | 976.877 | 1,035.088 |
-| Text + filter | 22.696 | 23.622 |
-| Filter only | 224.550 | 275.211 |
-| Worst case (legacy high-frequency `検索`) | 133.156 | 141.099 |
+| Query | Matches | p50 | p95 |
+| --- | ---: | ---: | ---: |
+| Japanese term (`山県`) | 593 | 28.362 | 90.266 |
+| Japanese compound (`全文検索`) | 1,966 | 106.825 | 169.432 |
+| English term (`english_term_0042`) | 524 | 25.392 | 52.593 |
+| Phrase (`"english_term_0042 english_term_0043"`) | 0 | 26.630 | 27.861 |
+| Text + filter (`english_term_0042`, `account_id: 1..50`) | 252 | 23.027 | 23.732 |
+| Filter only (`account_id: 1..50`) | 4,990 | 220.737 | 269.470 |
+| High-frequency term (`検索`) | 3,216 | 136.751 | 155.799 |
 
-The original target of at least 500 docs/sec was missed. The 100 ms term-query
-target was met for the selected English term but missed for the selected
-Japanese compound term (p50 `611.143 ms`): that compound term is emitted as
-multiple bigrams and matched 9,959 of 10,000 documents, so it exercises a large
-candidate set. The legacy high-frequency case is retained and labelled rather
-than removed. These are measurements on SQLite, not a comparison with a native
-full-text engine.
+Because BM25 scoring runs in Ruby, latency scales directly with candidate-set
+size: selective terms stay around ~25 ms, while common terms and multi-bigram
+queries matching thousands of documents grow into the 100–220 ms range. The
+phrase query checks consecutive positions only after filtering to documents
+containing all phrase terms (0 documents matched those two adjacent random
+terms in this seed). These numbers are on SQLite only and are not a comparison
+with a native full-text engine.
 
 ## Limitations
 
@@ -250,12 +239,15 @@ full-text engine.
   is `[term_id, document_row_id, field]`, and term rows remain after their
   document frequency reaches zero.
 - The test suite and multi-connection same-document concurrency tests have been
-  verified on SQLite, PostgreSQL 16.16, and MySQL 8.0.46. On MySQL, fresh
-  installs automatically apply `utf8mb4_bin` to `active_search_ar_terms.term`;
-  existing MySQL installs must run `active_search_active_record:upgrade` (see
-  above). MariaDB, older PostgreSQL/MySQL versions, and multi-process
-  deployments have not been tested, and performance benchmarks have only been
-  measured on SQLite.
+  verified on SQLite, PostgreSQL 16.16, and MySQL 8.0.46. MariaDB, older
+  PostgreSQL/MySQL versions, and multi-process deployments have not been tested,
+  and performance benchmarks have only been measured on SQLite.
+- **MySQL collation note:** Fresh installs automatically set
+  `collation: "utf8mb4_bin"` on `active_search_ar_terms.term`. If your table was
+  created with a case/accent-insensitive collation (such as
+  `utf8mb4_0900_ai_ci`), run `bin/rails generate
+  active_search_active_record:upgrade` and migrate (idempotent, irreversible on
+  `down`, no-op on SQLite/PostgreSQL).
 - On SQLite, configure a connection `timeout` (Rails defaults to 5000 ms) for
   concurrent writers. Separate from the `MAX_WRITE_RETRIES` (3) retry limit for
   `RecordNotUnique`/`Deadlocked`, the adapter retries

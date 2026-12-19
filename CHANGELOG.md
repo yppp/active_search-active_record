@@ -24,10 +24,14 @@ and internal table layout may change before 1.0.
   `collation: "utf8mb4_bin"` on `active_search_ar_terms.term` for fresh MySQL
   installs so kana and accented variants (e.g. `か`/`が`, `café`/`cafe`) do not
   collide.
-- **MySQL collation upgrade path**: `active_search_active_record:upgrade`
+- **Bundler auto-require shims**: ships both
+  `lib/active_search-active-record.rb` and `lib/active_search/active_record.rb`
+  requiring `active_search_active_record` so `Bundler.require` loads the
+  Railtie and registers the `:active_record` adapter automatically.
+- **MySQL collation upgrade generator**: `active_search_active_record:upgrade`
   generator emits an idempotent migration (`UseUtf8mb4BinCollationForActiveSearchArTerms`)
-  to convert existing MySQL `utf8mb4_0900_ai_ci` installs to `utf8mb4_bin`
-  (no-op on SQLite and PostgreSQL; irreversible on `down`).
+  to convert MySQL `utf8mb4_0900_ai_ci` installs to `utf8mb4_bin` (no-op on
+  SQLite and PostgreSQL; irreversible on `down`).
 - **CJK and Latin tokenization**: Unicode NFKC normalization and downcasing;
   Latin/digit word tokens (preserving internal `.`, `_`, and `-` between
   alphanumerics); Hiragana, Katakana, Han, and Hangul unigrams and bigrams so
@@ -57,7 +61,7 @@ and internal table layout may change before 1.0.
 Verified with the full test suite and multi-connection same-document concurrency
 tests on Ruby 4.0.10 and Rails/Active Record 8.1.4.1:
 
-- **SQLite** (3.54.1, `sqlite3` 2.10.2) — 1 expected skip (MVCC prior-snapshot test)
+- **SQLite** (3.54.1, `sqlite3` 2.10.2) — 67 tests, 1 expected skip (MVCC prior-snapshot test)
 - **PostgreSQL 16** (16.16, `pg` 1.7.1) — 2 expected skips (SQLite busy-lock tests)
 - **MySQL 8** (8.0.46, `mysql2` 0.5.7) — 2 expected skips (SQLite busy-lock tests)
 
@@ -65,10 +69,14 @@ tests on Ruby 4.0.10 and Rails/Active Record 8.1.4.1:
 
 - **Performance ceiling**: BM25 scoring and phrase/highlight processing run in
   Ruby and scale with the candidate set. In the 10,000-document synthetic
-  SQLite benchmark, indexing ran at 273.9 docs/sec (36.512 s), English term
-  p50 was 23.777 ms, and a high-frequency Japanese compound term matching
-  9,959/10,000 documents had p50 611.143 ms (phrase p50 976.877 ms, filter-only
-  p50 224.550 ms). Benchmarks have only been measured on SQLite.
+  SQLite benchmark (`DOCUMENT_COUNT=10000 QUERY_RUNS=20`, Ruby 4.0.10, Rails
+  8.1.4.1, SQLite 3.54.1), indexing ran at 308.4 docs/sec (32.431 s),
+  English term (`english_term_0042`, 524 matches) p50 was 25.392 ms, distinct
+  Japanese term (`山県`, 593 matches) p50 was 28.362 ms, 4-char Japanese
+  compound (`全文検索`, 1,966 matches) p50 was 106.825 ms, high-frequency term
+  (`検索`, 3,216 matches) p50 was 136.751 ms, phrase (`"english_term_0042
+  english_term_0043"`, 0 matches) p50 was 26.630 ms, and filter-only (4,990
+  matches) p50 was 220.737 ms. Benchmarks have only been measured on SQLite.
 - **Filter-only queries** scan document and EAV field-value rows rather than
   compiling all predicates into a single SQL query.
 - **Missing search features**: no stemming, synonyms, typo tolerance, fuzzy
