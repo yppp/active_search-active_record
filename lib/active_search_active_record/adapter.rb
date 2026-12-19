@@ -19,6 +19,9 @@ module ActiveSearchActiveRecord
 
     INSERT_CHUNK_SIZE = 500
     MAX_WRITE_RETRIES = 3
+    SQLITE_BUSY_RETRY_BUDGET = 2.0
+    SQLITE_BUSY_INITIAL_BACKOFF = 0.01
+    SQLITE_BUSY_MAX_BACKOFF = 0.25
     CONCURRENCY_ERRORS = [
       ActiveRecord::RecordNotUnique,
       ActiveRecord::Deadlocked
@@ -128,24 +131,35 @@ module ActiveSearchActiveRecord
       invalidate_field_length_cache(index_name)
     end
 
-    def with_write_retry(max_retries: MAX_WRITE_RETRIES)
-      attempts = 0
+    def with_write_retry(max_retries: MAX_WRITE_RETRIES, busy_budget: SQLITE_BUSY_RETRY_BUDGET)
+      concurrency_attempts = 0
+      backoff = SQLITE_BUSY_INITIAL_BACKOFF
+      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       begin
-        attempts += 1
         Models::Document.transaction(requires_new: true) do
           yield
         end
       rescue ActiveRecord::ActiveRecordError => error
-        raise unless retryable_concurrency_error?(error)
-        raise if attempts > max_retries
+        if sqlite_busy_error?(error)
+          remaining = busy_budget - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at)
+          raise if remaining <= 0
 
-        sleep(0.01 * attempts) if sqlite_busy_error?(error)
+          sleep([ backoff, remaining ].min)
+          backoff = [ backoff * 2, SQLITE_BUSY_MAX_BACKOFF ].min
+          retry
+        end
+
+        raise unless retryable_concurrency_error?(error)
+
+        concurrency_attempts += 1
+        raise if concurrency_attempts > max_retries
+
         retry
       end
     end
 
     def retryable_concurrency_error?(error)
-      CONCURRENCY_ERRORS.any? { |klass| error.is_a?(klass) } || sqlite_busy_error?(error)
+      CONCURRENCY_ERRORS.any? { |klass| error.is_a?(klass) }
     end
 
     def sqlite_busy_error?(error)
