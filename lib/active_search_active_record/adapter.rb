@@ -578,14 +578,22 @@ module ActiveSearchActiveRecord
       end
     end
 
+    def score_sort?(entry)
+      entry.is_a?(Module) &&
+        ActiveSearch.const_defined?(:Score, false) &&
+        entry.equal?(ActiveSearch.const_get(:Score, false))
+    end
+
     def sort_fields(sort)
-      sort.map { |entry| parse_sort(entry).first.to_s }
+      sort.reject { |entry| score_sort?(entry) }.map { |entry| parse_sort(entry).first.to_s }
     end
 
     def load_sort_values(document_ids, plan, field_values)
       return {} if document_ids.empty? || plan.sort.empty?
 
       plan.sort.each_with_object({}) do |entry, values|
+        next if score_sort?(entry)
+
         field_name, = parse_sort(entry)
         values[field_name.to_s] = document_ids.to_h do |document_id|
           [ document_id, field_values[document_id][field_name.to_s]&.first ]
@@ -630,7 +638,7 @@ module ActiveSearchActiveRecord
 
     def compare_documents(left, right, plan, scores, sort_values)
       plan.sort.each do |sort|
-        comparison = if sort.to_s == "Score"
+        comparison = if score_sort?(sort)
           scores[right[:id]].to_f <=> scores[left[:id]].to_f
         else
           field_name, direction = parse_sort(sort)
