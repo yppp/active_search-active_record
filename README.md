@@ -26,6 +26,29 @@ bin/rails generate active_search_active_record:install
 bin/rails db:migrate
 ```
 
+On MySQL, fresh installs created by the install generator automatically set
+`collation: "utf8mb4_bin"` on `active_search_ar_terms.term` so kana and
+accented variants (such as `か`/`が` and `café`/`cafe`) do not collide in the
+unique term index.
+
+### Upgrading existing MySQL installs
+
+If `active_search_ar_terms` was created before the `utf8mb4_bin` collation fix
+(for example with MySQL 8.0's default `utf8mb4_0900_ai_ci`), generate and run
+the upgrade migration:
+
+```sh
+bin/rails generate active_search_active_record:upgrade
+bin/rails db:migrate
+```
+
+The upgrade migration is idempotent and is a no-op on SQLite and PostgreSQL.
+On MySQL it alters `active_search_ar_terms.term` to `utf8mb4_bin` (preserving
+the column length) and raises `ActiveRecord::IrreversibleMigration` on `down`
+because the prior collation is unknown and distinct terms may collide if
+reverted. Reindex if any documents previously failed to index or collided
+under the old collation.
+
 Configure the store in `config/search.yml`:
 
 ```yaml
@@ -207,16 +230,34 @@ engine.
   is `[term_id, document_row_id, field]`, and term rows remain after their
   document frequency reaches zero.
 - The test suite and multi-connection same-document concurrency tests have been
-  verified on SQLite, PostgreSQL 16.16, and MySQL 8.0.46 (with `utf8mb4_bin` on
-  `active_search_ar_terms.term`, applied automatically by the generator
-  migration on MySQL). Other databases and versions (such as MariaDB or older
-  PostgreSQL/MySQL releases) have not been tested, and performance benchmarks
-  have only been measured on SQLite.
-- On SQLite, configure a `timeout` (Rails defaults to 5000 ms) for concurrent
-  writers; bounded retries in the adapter only handle brief lock windows. On
-  MySQL under `REPEATABLE-READ`, calling the adapter inside an outer
-  transaction that already ran queries can briefly leave `document_frequency`
-  stale until the next write.
+  verified on SQLite, PostgreSQL 16.16, and MySQL 8.0.46. On MySQL, fresh
+  installs automatically apply `utf8mb4_bin` to `active_search_ar_terms.term`;
+  existing MySQL installs must run `active_search_active_record:upgrade` (see
+  above). MariaDB, older PostgreSQL/MySQL versions, and multi-process
+  deployments have not been tested, and performance benchmarks have only been
+  measured on SQLite.
+- On SQLite, configure a connection `timeout` (Rails defaults to 5000 ms) for
+  concurrent writers. Separate from the `MAX_WRITE_RETRIES` (3) retry limit for
+  `RecordNotUnique`/`Deadlocked`, the adapter retries `ActiveRecord::StatementTimeout`
+  wrapping `SQLite3::BusyException` within a bounded 2.0 s total monotonic time
+  budget (`10 ms` initial backoff, doubling up to `250 ms`). Once the budget
+  is exhausted (including when a single wait exceeds 2.0 s because the
+  connection `timeout` is longer than the budget), the write raises
+  `ActiveRecord::StatementTimeout` wrapping `SQLite3::BusyException`. Generic
+  `ActiveRecord::StatementTimeout` errors are not retried.
+- On MySQL under `REPEATABLE-READ`, `term_ids_for` re-reads missing terms with
+  a locking read so concurrent term inserts resolve without `KeyError`, but
+  `recompute_all_frequencies` uses a plain `SELECT DISTINCT`. Calling the
+  adapter inside an outer transaction that already established a snapshot (for
+  example, by running an earlier query) can write a stale `document_frequency`;
+  other writers running from stale snapshots can preserve or reintroduce the
+  stale value. Recovery requires a later write executing from a fresh snapshot
+  after the concurrent writes have committed.
+- On PostgreSQL, a real `PG::TRDeadlockDetected` inside a caller's *outer*
+  transaction aborts the entire transaction block rather than only the
+  adapter's savepoint, so the adapter's retry cannot recover it. Retries
+  recover cleanly at top-level transactions (the normal `after_commit` / direct
+  `adapter.add` path).
 
 ## Why it might belong upstream
 

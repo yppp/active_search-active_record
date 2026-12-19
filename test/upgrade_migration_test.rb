@@ -81,7 +81,7 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     @adapter.add(@index, document(id: "new-1", data: { title: "か", content: "café" }, definition: @index.definition))
     @adapter.add(@index, document(id: "new-2", data: { title: "が", content: "cafe" }, definition: @index.definition))
 
-    assert_equal [ "new-1" ], @adapter.search(@index, ActiveSearch::QueryContext.new(query: "か"))[:results].map { |row| row[:id] }.reject { |id| id == "old-1" }
+    assert_equal %w[new-1 old-1], @adapter.search(@index, ActiveSearch::QueryContext.new(query: "か"))[:results].map { |row| row[:id] }.sort
     assert_equal [ "new-2" ], @adapter.search(@index, ActiveSearch::QueryContext.new(query: "が"))[:results].map { |row| row[:id] }
     assert_equal %w[new-1 old-1], @adapter.search(@index, ActiveSearch::QueryContext.new(query: "café"))[:results].map { |row| row[:id] }.sort
     assert_equal [ "new-2" ], @adapter.search(@index, ActiveSearch::QueryContext.new(query: "cafe"))[:results].map { |row| row[:id] }
