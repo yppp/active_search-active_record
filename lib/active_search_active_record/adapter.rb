@@ -88,7 +88,6 @@ module ActiveSearchActiveRecord
       ensure_tables_exist!
       index_name = index.index_name.to_s
       with_write_retry do
-        remove_documents(index_name, [ document.id.to_s ])
         replace_documents(index_name, [ document ])
       end
       invalidate_field_length_cache(index_name)
@@ -123,7 +122,7 @@ module ActiveSearchActiveRecord
           end
         end
 
-        remove_documents(index_name, final_documents.keys | removed_ids.to_a, preserve_terms: touched_terms)
+        remove_documents(index_name, removed_ids.to_a, preserve_terms: touched_terms)
         replace_documents(index_name, final_documents.values, preserve_terms: touched_terms)
       end
       invalidate_field_length_cache(index_name)
@@ -136,24 +135,42 @@ module ActiveSearchActiveRecord
         Models::Document.transaction(requires_new: true) do
           yield
         end
-      rescue *CONCURRENCY_ERRORS
+      rescue ActiveRecord::ActiveRecordError => error
+        raise unless retryable_concurrency_error?(error)
         raise if attempts > max_retries
 
+        sleep(0.01 * attempts) if sqlite_busy_error?(error)
         retry
       end
+    end
+
+    def retryable_concurrency_error?(error)
+      CONCURRENCY_ERRORS.any? { |klass| error.is_a?(klass) } || sqlite_busy_error?(error)
+    end
+
+    def sqlite_busy_error?(error)
+      error.is_a?(ActiveRecord::StatementTimeout) &&
+        error.cause&.class&.name == "SQLite3::BusyException"
     end
 
     def replace_documents(index_name, documents, preserve_terms: Set.new)
       return if documents.empty?
 
       payloads = documents.map { |document| document_payload(index_name, document) }
+        .sort_by { |payload| [ payload[:index_name], payload[:document_id] ] }
       upsert_documents(payloads)
-      row_ids = document_row_ids(index_name, payloads.map { |payload| payload[:document_id] })
+      doc_ids = payloads.map { |payload| payload[:document_id] }
+      locked_rows = Models::Document.where(index_name: index_name, document_id: doc_ids)
+        .order(:id).lock.pluck(:id, :document_id)
+      row_ids = locked_rows.to_h { |id, document_id| [ document_id, id ] }
+      locked_ids = row_ids.values
+
+      Models::Posting.where(document_row_id: locked_ids).delete_all
+      Models::FieldValue.where(document_row_id: locked_ids).delete_all
 
       posting_rows = []
       field_value_rows = []
       new_terms = Set.new
-      document_terms = Hash.new { |hash, key| hash[key] = Set.new }
 
       documents.each do |document|
         row_id = row_ids.fetch(document.id.to_s)
@@ -163,9 +180,7 @@ module ActiveSearchActiveRecord
 
           tokens = Tokenizer.tokenize(value)
           tokens.group_by(&:term).each do |term_text, postings|
-            term = term_text
-            new_terms << term
-            document_terms[document.id.to_s] << term
+            new_terms << term_text
             posting_rows << {
               term_text: term_text,
               document_row_id: row_id,
@@ -183,7 +198,6 @@ module ActiveSearchActiveRecord
       posting_rows.each { |row| row[:term_id] = term_ids.fetch(row[:term_text]) }
       insert_rows(Models::Posting, posting_rows.map { |row| row.except(:term_text) })
       insert_rows(Models::FieldValue, field_value_rows)
-      increment_frequencies(index_name, document_terms)
       recompute_all_frequencies(index_name)
     end
 

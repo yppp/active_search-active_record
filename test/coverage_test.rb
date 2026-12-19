@@ -337,4 +337,40 @@ class CoverageTest < ActiveSearchActiveRecordTest
   ensure
     @adapter.singleton_class.remove_method(:replace_documents) if @adapter.singleton_class.method_defined?(:replace_documents, false)
   end
+
+  test "write retries boundedly on SQLite busy StatementTimeout but not generic StatementTimeout" do
+    index_document("1", title: "Old", content: "One")
+    original = @adapter.method(:replace_documents)
+    attempts = 0
+    busy_cause = Object.new
+    busy_class = Struct.new(:name).new("SQLite3::BusyException")
+    busy_cause.define_singleton_method(:class) { busy_class }
+
+    @adapter.define_singleton_method(:replace_documents) do |*args, **kwargs|
+      attempts += 1
+      if attempts == 1
+        err = ActiveRecord::StatementTimeout.new("SQLite3::BusyException: database is locked")
+        err.define_singleton_method(:cause) { busy_cause }
+        raise err
+      end
+      original.call(*args, **kwargs)
+    end
+
+    index_document("1", title: "New", content: "Two")
+    assert_equal 2, attempts
+    assert_equal [ "1" ], search_ids("New")
+
+    generic_attempts = 0
+    @adapter.define_singleton_method(:replace_documents) do |*_args, **_kwargs|
+      generic_attempts += 1
+      raise ActiveRecord::StatementTimeout, "query timeout"
+    end
+
+    assert_raises(ActiveRecord::StatementTimeout) do
+      index_document("1", title: "Broken", content: "Nope")
+    end
+    assert_equal 1, generic_attempts
+  ensure
+    @adapter.singleton_class.remove_method(:replace_documents) if @adapter.singleton_class.method_defined?(:replace_documents, false)
+  end
 end
