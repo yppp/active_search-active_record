@@ -2,11 +2,15 @@
 
 All notable changes to `active_search-active_record` are documented in this file.
 
-## Unreleased
+## 0.2.1 (alpha) - 2026-12-20
+
+Alpha patch release widening `required_ruby_version` to match upstream
+`rails-active_search` (`0.2.0` was published requiring Ruby `>= 3.3`).
 
 - Lowered `required_ruby_version` from `>= 3.3` to `>= 3.2` so this adapter
   does not narrow upstream `rails-active_search`'s supported Ruby range.
-- Added Ruby `3.2` to the CI matrix for SQLite, PostgreSQL 16, and MySQL 8.
+- Added Ruby `3.2` to the CI matrix for SQLite, PostgreSQL 16, and MySQL 8
+  (alongside `3.3`, `3.4`, and `4.0`).
 
 ## 0.2.0 (alpha) - 2026-12-20
 
