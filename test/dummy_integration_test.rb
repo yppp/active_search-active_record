@@ -35,8 +35,9 @@ class DummyIntegrationTest < ActiveSupport::TestCase
     (generated - Array(existing)).each { |path| FileUtils.rm_f(path) }
   end
 
-  test "upgrade generator writes an idempotent MySQL collation migration in a real Rails app" do
-    existing = Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")]
+  test "upgrade generator writes idempotent upgrade migrations in a real Rails app" do
+    existing_collation = Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")]
+    existing_schema = Dir[File.join(ROOT, "db", "migrate", "*_upgrade_active_search_active_record_schema.rb")]
     output, status = Open3.capture2e(
       { "RAILS_ENV" => "test" },
       RbConfig.ruby, File.join(ROOT, "bin", "rails"), "generate",
@@ -45,14 +46,20 @@ class DummyIntegrationTest < ActiveSupport::TestCase
     )
 
     assert status.success?, output
-    migration = Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")].last
-    assert migration, output
-    content = File.read(migration)
+    collation_migration = Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")].last
+    assert collation_migration, output
+    content = File.read(collation_migration)
     assert_match(/class UseUtf8mb4BinCollationForActiveSearchArTerms/, content)
     assert_match(/utf8mb4_bin/, content)
     assert_match(/change_column :active_search_ar_terms, :term, :string/, content)
+
+    schema_migration = Dir[File.join(ROOT, "db", "migrate", "*_upgrade_active_search_active_record_schema.rb")].last
+    assert schema_migration, output
+    schema_content = File.read(schema_migration)
+    assert_match(/class UpgradeActiveSearchActiveRecordSchema/, schema_content)
+    assert_match(/idx_active_search_ar_values_document_field/, schema_content)
   ensure
-    generated = Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")]
-    (generated - Array(existing)).each { |path| FileUtils.rm_f(path) }
+    (Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")] - Array(existing_collation)).each { |path| FileUtils.rm_f(path) }
+    (Dir[File.join(ROOT, "db", "migrate", "*_upgrade_active_search_active_record_schema.rb")] - Array(existing_schema)).each { |path| FileUtils.rm_f(path) }
   end
 end

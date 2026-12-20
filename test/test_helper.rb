@@ -79,12 +79,8 @@ def define_asar_test_schema!
       t.date :date_value
       t.datetime :datetime_value
     end
-    add_index :active_search_ar_field_values, [ :field, :string_value, :document_row_id ]
-    add_index :active_search_ar_field_values, [ :field, :integer_value, :document_row_id ]
-    add_index :active_search_ar_field_values, [ :field, :float_value, :document_row_id ]
-    add_index :active_search_ar_field_values, [ :field, :boolean_value, :document_row_id ]
-    add_index :active_search_ar_field_values, [ :field, :date_value, :document_row_id ]
-    add_index :active_search_ar_field_values, [ :field, :datetime_value, :document_row_id ]
+    add_index :active_search_ar_field_values, [ :document_row_id, :field ],
+      name: "idx_active_search_ar_values_document_field"
   end
 end
 

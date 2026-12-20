@@ -1,0 +1,64 @@
+class UpgradeActiveSearchActiveRecordSchema < ActiveRecord::Migration[8.1]
+  FIELD_VALUE_INDEX_NAME = "idx_active_search_ar_values_document_field"
+  LEGACY_FIELD_VALUE_INDEXES = [
+    [ :field, :string_value, :document_row_id ],
+    [ :field, :integer_value, :document_row_id ],
+    [ :field, :float_value, :document_row_id ],
+    [ :field, :boolean_value, :document_row_id ],
+    [ :field, :date_value, :document_row_id ],
+    [ :field, :datetime_value, :document_row_id ]
+  ].freeze
+  LEGACY_FIELD_VALUE_INDEX_NAMES = %w[
+    idx_active_search_ar_values_string
+    idx_active_search_ar_values_integer
+    idx_active_search_ar_values_float
+    idx_active_search_ar_values_boolean
+    idx_active_search_ar_values_date
+    idx_active_search_ar_values_datetime
+  ].freeze
+
+  def up
+    upgrade_field_value_indexes
+  end
+
+  def down
+    downgrade_field_value_indexes
+  end
+
+  private
+
+  def upgrade_field_value_indexes
+    return unless table_exists?(:active_search_ar_field_values)
+
+    existing = connection.indexes(:active_search_ar_field_values)
+    unless existing.any? { |idx| idx.columns == %w[document_row_id field] }
+      add_index :active_search_ar_field_values, [ :document_row_id, :field ],
+        name: FIELD_VALUE_INDEX_NAME
+    end
+
+    LEGACY_FIELD_VALUE_INDEX_NAMES.each do |idx_name|
+      remove_index :active_search_ar_field_values, name: idx_name if index_exists?(:active_search_ar_field_values, name: idx_name)
+    end
+
+    connection.indexes(:active_search_ar_field_values).each do |idx|
+      if LEGACY_FIELD_VALUE_INDEXES.any? { |cols| idx.columns == cols.map(&:to_s) }
+        remove_index :active_search_ar_field_values, name: idx.name
+      end
+    end
+  end
+
+  def downgrade_field_value_indexes
+    return unless table_exists?(:active_search_ar_field_values)
+
+    LEGACY_FIELD_VALUE_INDEXES.zip(LEGACY_FIELD_VALUE_INDEX_NAMES).each do |cols, idx_name|
+      existing = connection.indexes(:active_search_ar_field_values)
+      next if existing.any? { |idx| idx.columns == cols.map(&:to_s) }
+
+      add_index :active_search_ar_field_values, cols, name: idx_name
+    end
+
+    if index_exists?(:active_search_ar_field_values, name: FIELD_VALUE_INDEX_NAME)
+      remove_index :active_search_ar_field_values, name: FIELD_VALUE_INDEX_NAME
+    end
+  end
+end

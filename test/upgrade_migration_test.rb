@@ -5,6 +5,10 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     "../lib/generators/active_search_active_record/upgrade/templates/migration.rb.tt",
     __dir__
   )
+  SCHEMA_TEMPLATE_PATH = File.expand_path(
+    "../lib/generators/active_search_active_record/upgrade/templates/upgrade_schema.rb.tt",
+    __dir__
+  )
 
   def setup
     super
@@ -26,6 +30,50 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     end
   end
 
+  test "schema upgrade migration replaces legacy field_values indexes idempotently" do
+    connection = ActiveRecord::Base.connection
+    schema_migration = load_schema_upgrade_migration_class
+
+    if connection.index_exists?(:active_search_ar_field_values, name: "idx_active_search_ar_values_document_field")
+      connection.remove_index :active_search_ar_field_values, name: "idx_active_search_ar_values_document_field"
+    end
+    schema_migration::LEGACY_FIELD_VALUE_INDEXES.zip(schema_migration::LEGACY_FIELD_VALUE_INDEX_NAMES).each do |cols, name|
+      connection.add_index :active_search_ar_field_values, cols, name: name unless connection.index_exists?(:active_search_ar_field_values, name: name)
+    end
+    connection.schema_cache.clear!
+
+    run_migration(:up, schema_migration)
+    connection.schema_cache.clear!
+    indexes = connection.indexes(:active_search_ar_field_values)
+    assert_equal [ %w[document_row_id field] ], indexes.map(&:columns)
+
+    # Idempotent second run.
+    run_migration(:up, schema_migration)
+    connection.schema_cache.clear!
+    assert_equal [ %w[document_row_id field] ], connection.indexes(:active_search_ar_field_values).map(&:columns)
+
+    # Rollback restores legacy indexes and drops the new one.
+    run_migration(:down, schema_migration)
+    connection.schema_cache.clear!
+    restored = connection.indexes(:active_search_ar_field_values).map(&:columns)
+    refute_includes restored, %w[document_row_id field]
+    assert_equal 6, restored.length
+
+    # Re-apply so the shared test schema stays upgraded.
+    run_migration(:up, schema_migration)
+    connection.schema_cache.clear!
+    assert_equal [ %w[document_row_id field] ], connection.indexes(:active_search_ar_field_values).map(&:columns)
+  ensure
+    unless connection.indexes(:active_search_ar_field_values).any? { |idx| idx.columns == %w[document_row_id field] }
+      connection.add_index :active_search_ar_field_values, [ :document_row_id, :field ],
+        name: "idx_active_search_ar_values_document_field"
+    end
+    schema_migration::LEGACY_FIELD_VALUE_INDEX_NAMES.each do |name|
+      connection.remove_index :active_search_ar_field_values, name: name if connection.index_exists?(:active_search_ar_field_values, name: name)
+    end
+    connection.schema_cache.clear!
+  end
+
   private
 
   def load_upgrade_migration_class
@@ -35,10 +83,17 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     UseUtf8mb4BinCollationForActiveSearchArTerms
   end
 
-  def run_migration(direction)
+  def load_schema_upgrade_migration_class
+    unless defined?(UpgradeActiveSearchActiveRecordSchema)
+      TOPLEVEL_BINDING.eval(File.read(SCHEMA_TEMPLATE_PATH), SCHEMA_TEMPLATE_PATH)
+    end
+    UpgradeActiveSearchActiveRecordSchema
+  end
+
+  def run_migration(direction, migration_class = @migration_class)
     previous_verbose = ActiveRecord::Migration.verbose
     ActiveRecord::Migration.verbose = false
-    @migration_class.new.migrate(direction)
+    migration_class.new.migrate(direction)
   ensure
     ActiveRecord::Migration.verbose = previous_verbose
   end
