@@ -212,7 +212,7 @@ module ActiveSearchActiveRecord
         upsert_documents(payloads)
 
         deltas = term_deltas || Hash.new(0)
-        old_pairs = pluck_in_chunks(Models::Posting.distinct, :document_row_id, locked_ids, :term_id, :document_row_id)
+        old_pairs = locked_posting_term_pairs(locked_ids)
         old_pairs.each { |term_id, _document_row_id| deltas[term_id] -= 1 }
 
         delete_in_chunks(Models::Posting, :document_row_id, locked_ids)
@@ -293,7 +293,7 @@ module ActiveSearchActiveRecord
         end
 
         deltas = term_deltas || Hash.new(0)
-        old_pairs = pluck_in_chunks(Models::Posting.distinct, :document_row_id, row_ids, :term_id, :document_row_id)
+        old_pairs = locked_posting_term_pairs(row_ids)
         old_pairs.each { |term_id, _document_row_id| deltas[term_id] -= 1 }
 
         delete_in_chunks(Models::Posting, :document_row_id, row_ids)
@@ -367,6 +367,16 @@ module ActiveSearchActiveRecord
         rows.each_slice(INSERT_CHUNK_SIZE) do |slice|
           Models::Term.insert_all(slice, **options)
         end
+      end
+
+      def locked_posting_term_pairs(document_row_ids)
+        # Use a locking read (without DISTINCT for PostgreSQL compatibility) so
+        # REPEATABLE READ snapshots (e.g. MySQL, including snapshots opened by
+        # information_schema lookups on a cleared schema cache) observe the
+        # latest committed postings for the locked documents.
+        pluck_in_chunks(
+          Models::Posting.order(:id).lock, :document_row_id, document_row_ids, :term_id, :document_row_id
+        ).uniq
       end
 
       def term_ids_for(index_name, terms)
