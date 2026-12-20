@@ -164,8 +164,17 @@ combining mark, and digit runs become word tokens (excluding Japanese
 non-script marks such as `ー` U+30FC); `.`, `_`, and `-` remain inside a run
 only when they occur between word characters. Hiragana, Katakana, Han, and
 Hangul runs emit character unigrams and bigrams. A one-character CJK query
-uses its unigram; a longer CJK query requires all of its bigrams. Field
-length counts word tokens plus CJK characters, not emitted bigrams. When a
+uses its unigram; a longer CJK query requires all of its bigrams. Emoji
+grapheme clusters (`\X` clusters matching `Extended_Pictographic` and `Emoji`,
+plus regional-indicator flag pairs and `[0-9#*]\uFE0F?\u20E3` keycap sequences)
+are indexed as single tokens at their own positions, keeping ZWJ sequences,
+skin-tone modifiers, variation selectors, flags, and keycaps intact. Emoji
+matching is **exact-cluster**: skin-tone variants (`👍` vs `👍🏽`), ZWJ sequences
+(`👨‍👩‍👧‍👦` vs `👨`), and variation-selector variants (`❤` vs `❤️`) are distinct
+tokens (NFKC still normalizes fullwidth keycaps such as `１️⃣` to `1️⃣`, and
+decomposes symbols like `™`, `‼`, `⁉`, and `ℹ`). Field length counts word
+tokens, CJK characters, and emoji clusters (each emoji cluster counts as `1`),
+not emitted CJK bigrams. When a
 `text` field contains an `Array` of `String` elements, elements are tokenized
 with a one-position gap so phrases do not span elements (virtual gaps are not
 counted in field length; note that `rails-active_search` `0.1.0` currently
@@ -196,6 +205,8 @@ Article.search("prog*")                      # tokenizer-normalized prefix (LIKE
 Article.search("全文検索*")                    # CJK bigrams + prefix on the final unit
 Article.search("検索")                         # Japanese bigram
 Article.search("検")                           # Japanese single-character query
+Article.search("🔥")                           # exact emoji grapheme cluster
+Article.search('"全文🔥検索"')                  # phrase positions include emoji
 ```
 
 Empty quoted phrases (`""`) are ignored as clauses; if a non-empty query
@@ -205,7 +216,8 @@ queries remain filter-only scans. Prefix queries strip repeated trailing `*`
 and pass the remainder through the tokenizer: preceding units in the same
 chunk (for example `ruby/prog*` or `全文検索*`) are required as exact terms,
 and the final unit uses prefix matching only when the normalized token ends
-with a word or CJK character.
+with a word or CJK character (a trailing `*` after an emoji, such as `🔥*` or
+`1️⃣*`, is treated as an exact match).
 
 Text search can be restricted to declared text fields (and BM25 scoring is
 scoped to those fields):
@@ -222,13 +234,14 @@ range filters.
 
 Highlighting supports the default HTML markers, custom per-field markers,
 `snippet: true` (defaults to 140 visible characters, safe for both English and
-CJK), and word- or character-based snippets. Character snippets preserve
-highlight marker pairs instead of slicing inside `<mark>` tags, raw
-`\uE000`/`\uE001` characters are stripped before marking, NFD/NFKC and
-overlapping matches are normalized and merged, word boundaries match the
-tokenizer's word-run rules (so `foo-bar` is not partially marked for `foo`),
-and only satisfied clauses and matched phrase positions contribute to BM25
-scores and highlights. A field with no matching text has no highlight entry.
+CJK), and word- or character-based snippets. Character snippets slice by `\X`
+grapheme cluster and preserve highlight marker pairs instead of slicing inside
+`<mark>` tags or multi-codepoint emoji clusters, raw `\uE000`/`\uE001`
+characters are stripped before marking, NFD/NFKC and overlapping matches are
+normalized and merged (preserving exact offsets for multi-codepoint emoji), word
+boundaries match the tokenizer's word-run rules (so `foo-bar` is not partially
+marked for `foo`), and only satisfied clauses and matched phrase positions
+contribute to BM25 scores and highlights. A field with no matching text has no highlight entry.
 Non-positive snippet sizes omit the highlight entry, and negative `offset` or
 `limit` values are clamped to `0`.
 

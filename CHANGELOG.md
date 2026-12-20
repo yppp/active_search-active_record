@@ -4,6 +4,22 @@ All notable changes to `active_search-active_record` are documented in this file
 
 ## Unreleased
 
+### Features
+
+- **Searchable emoji grapheme clusters**: indexed `\X` emoji clusters matching
+  `Extended_Pictographic` + `Emoji`, two-character regional-indicator flags, and
+  `[0-9#*]\uFE0F?\u20E3` keycap sequences as single-position tokens in
+  `Tokenizer` (`tokenize`, `tokenize_from`, `tokenize_elements`, `query_units`)
+  and counted each emoji cluster as `1` in `field_length`. Keeps ZWJ sequences,
+  skin-tone modifiers, variation selectors, flags, and keycaps intact as single
+  tokens and uses **exact-cluster matching** (`👍` does not match `👍🏽`, `👨`
+  does not match `👨‍👩‍👧‍👦`, and `❤` does not match `❤️`; NFKC normalizes fullwidth
+  keycaps like `１️⃣` to `1️⃣`). Updated `QueryParser#parse` to keep emoji clauses
+  exact when followed by trailing `*` (e.g. `🔥*`, `1️⃣*`, `ruby🔥*`) and updated
+  `Adapter::Highlighting` to highlight emoji with exact multi-codepoint offsets
+  and slice `character_snippet` by `\X` grapheme cluster (keeping markers
+  separate so they cannot merge with adjacent combining marks).
+
 ### Fixes
 
 - **Scalar `datetime` equality filters**: replaced `Array(...)` with
