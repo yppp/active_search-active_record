@@ -32,16 +32,12 @@ module ActiveSearchActiveRecord
               length = lengths[document_id][posting[2]].to_i
               tf = posting[3]
               average = averages.fetch(posting[2], 1.0)
-              weight = field_weight(plan.fields, posting[2])
+              weight = field_weight(posting[2])
               idf * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * length / [ average, 1 ].max))) * weight
             end
           end
           [ document_id, score ]
         end
-      end
-
-      def score_for(document, plan)
-        score_documents([ document ], plan).fetch(document[:id], 0.0)
       end
 
       def index_stats(index_name)
@@ -68,7 +64,7 @@ module ActiveSearchActiveRecord
         end
       end
 
-      def field_weight(fields, field)
+      def field_weight(field)
         weights = options[:field_weights] || {}
         weights[field.to_sym] || weights[field.to_s] || 1.0
       end

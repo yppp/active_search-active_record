@@ -3,11 +3,11 @@ module ActiveSearchActiveRecord
     module Highlighting
       private
 
-      def highlights_for(document, plan, matched_terms_map = nil)
+      def highlights_for(document, plan, matched_terms_map = nil, document_fields: nil)
         return {} unless plan.highlight_opts
 
         fields = ActiveSearch::Highlighting.fields_for(plan.fields.map(&:to_s), plan.highlight_opts)
-        document_fields = deserialize_fields(document[:fields_json])
+        document_fields ||= deserialize_fields(document[:fields_json])
         matched_terms_map ||= preload_matched_terms([ document ], plan)
 
         fields.each_with_object({}) do |field, highlights|

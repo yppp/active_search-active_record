@@ -17,7 +17,7 @@ module ActiveSearchActiveRecord
     include Scoring
     include Highlighting
 
-    QueryPlan = Data.define(:index_name, :query, :fields, :operator, :clauses, :conditions,
+    QueryPlan = Data.define(:index_name, :fields, :operator, :clauses, :conditions,
       :sort, :limit, :offset, :highlight_opts, :hit_fields, :definition)
 
     TABLE_NAMES = %w[
@@ -149,45 +149,18 @@ module ActiveSearchActiveRecord
       end
     end
 
-    def result_for(document, plan, score = nil, matched_terms_map = nil)
-      selected_fields = selected_hit_fields(plan)
-      deserialized = deserialize_fields(document[:fields_json]).slice(*selected_fields)
-      fields = cast_fields(deserialized, plan.definition)
+    def result_for(document, plan, score, matched_terms_map = nil)
+      fields = deserialize_fields(document[:fields_json])
       {
         id: document[:document_id],
-        score: score || score_for(document, plan),
+        score: score,
         fields: fields,
-        highlights: highlights_for(document, plan, matched_terms_map)
+        highlights: highlights_for(document, plan, matched_terms_map, document_fields: fields)
       }
-    end
-
-    def selected_hit_fields(plan)
-      (plan.hit_fields || plan.definition.field_names).map(&:to_sym)
     end
 
     def deserialize_fields(json)
       JSON.parse(json).symbolize_keys
-    end
-
-    def cast_fields(fields, definition)
-      fields.to_h do |name, value|
-        field = definition[name]
-        [ name, cast_field_value(value, field&.type) ]
-      end
-    end
-
-    def cast_field_value(value, type)
-      return value if value.nil?
-
-      if value.is_a?(Array)
-        value.map { |member| cast_field_value(member, type) }
-      else
-        case type
-        when :date then value.is_a?(String) ? Date.iso8601(value) : value
-        when :datetime then value.is_a?(String) ? Time.iso8601(value) : value
-        else value
-        end
-      end
     end
   end
 end

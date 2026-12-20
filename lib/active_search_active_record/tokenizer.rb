@@ -1,6 +1,6 @@
 module ActiveSearchActiveRecord
   class Tokenizer
-    Token = Data.define(:term, :position, :kind, :length)
+    Token = Data.define(:term, :position)
 
     CJK = /[\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}]/
     LATIN_RUN = /[\p{Latin}\p{Nd}]+(?:[._-][\p{Latin}\p{Nd}]+)*/
@@ -32,15 +32,15 @@ module ActiveSearchActiveRecord
       scan_runs(normalize(text)) do |run, kind|
         case kind
         when :latin
-          tokens << Token.new(term: run, position: position, kind: :latin, length: 1)
+          tokens << Token.new(term: run, position: position)
           position += 1
         when :cjk
           characters = run.each_char.to_a
           characters.each_with_index do |character, offset|
-            tokens << Token.new(term: character, position: position + offset, kind: :cjk_unigram, length: 1)
+            tokens << Token.new(term: character, position: position + offset)
           end
           characters.each_cons(2).with_index do |(left, right), offset|
-            tokens << Token.new(term: left + right, position: position + offset, kind: :cjk_bigram, length: 2)
+            tokens << Token.new(term: left + right, position: position + offset)
           end
           position += characters.length
         end

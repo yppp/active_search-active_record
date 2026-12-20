@@ -236,28 +236,44 @@ class CoverageTest < ActiveSearchActiveRecordTest
     index_document("1", title: "Ruby", content: "Guide", published_at: time,
       tag_ids: [ 1, 2 ], labels: [ "a", "b" ])
 
-    fields = search("Ruby")[:results].first[:fields]
-    assert_equal time, fields[:published_at]
-    assert_equal [ 1, 2 ], fields[:tag_ids]
-    assert_equal [ "a", "b" ], fields[:labels]
+    response = search("Ruby")
+    raw_fields = response[:results].first[:fields]
+    assert_equal time.iso8601(6), raw_fields[:published_at]
+    assert_equal [ 1, 2 ], raw_fields[:tag_ids]
+    assert_equal [ "a", "b" ], raw_fields[:labels]
+
+    # Upstream ActiveSearch::Results applies adapter#type_casters.
+    hit_holder = Struct.new(:id, :hit)
+    record = hit_holder.new("1", nil)
+    source = Struct.new(:record) do
+      def records_for(_ids) = [ record ]
+      def id_for(rec) = rec.id
+    end.new(record)
+    results = ActiveSearch::Results.new(
+      response[:results],
+      total: response[:total],
+      definition: @index.definition,
+      source: source,
+      type_casters: @adapter.type_casters
+    )
+    casted = results.first.hit.fields
+    assert_equal time, casted[:published_at]
+    assert_equal [ 1, 2 ], casted[:tag_ids]
+    assert_equal [ "a", "b" ], casted[:labels]
   end
 
-  test "execute_query and search honor hit_fields selection" do
+  test "search honors hit_fields selection via upstream projection" do
     time = Time.utc(2024, 1, 2, 3, 4, 5, 123_456)
     index_document("1", title: "Ruby", content: "Guide", account_id: 7, published_at: time)
 
-    context = ActiveSearch::QueryContext.new(query: "Ruby", hit_fields: [ :title, :account_id ])
-    raw_query = @adapter.build_query(@index, context)
-    direct = @adapter.send(:execute_query, @index, raw_query, context)
-    assert_equal({ title: "Ruby", account_id: 7 }, direct[:results].first[:fields])
+    selected = search("Ruby", hit_fields: [ :title, :account_id ])
+    assert_equal({ title: "Ruby", account_id: 7 }, selected[:results].first[:fields])
 
-    via_search = search("Ruby", hit_fields: [ :published_at ])
-    assert_equal({ published_at: time }, via_search[:results].first[:fields])
+    datetime_only = search("Ruby", hit_fields: [ :published_at ])
+    assert_equal({ published_at: time.iso8601(6) }, datetime_only[:results].first[:fields])
 
-    empty_context = ActiveSearch::QueryContext.new(query: "Ruby", hit_fields: [])
-    empty_raw = @adapter.build_query(@index, empty_context)
-    empty_direct = @adapter.send(:execute_query, @index, empty_raw, empty_context)
-    assert_equal({}, empty_direct[:results].first[:fields])
+    empty = search("Ruby", hit_fields: [])
+    assert_equal({}, empty[:results].first[:fields])
   end
 
   test "highlight supports custom markers and leaves unmatched fields absent" do

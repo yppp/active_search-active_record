@@ -6,7 +6,6 @@ module ActiveSearchActiveRecord
       def build_raw_query(index, query_context, routing:)
         QueryPlan.new(
           index_name: index.index_name.to_s,
-          query: query_context.query,
           fields: query_context.fields || index.definition.search_fields,
           operator: query_context.operator || :and,
           clauses: QueryParser.new.parse(query_context.query),
