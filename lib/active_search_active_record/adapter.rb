@@ -15,7 +15,9 @@ module ActiveSearchActiveRecord
       active_search_ar_terms
       active_search_ar_postings
       active_search_ar_field_values
+      active_search_ar_index_stats
     ].freeze
+    DOCUMENT_COUNT_FIELD = ""
 
     INSERT_CHUNK_SIZE = 500
     QUERY_CHUNK_SIZE = 400
@@ -77,9 +79,8 @@ module ActiveSearchActiveRecord
         Models::FieldValue.where(document_row_id: document_ids).delete_all
         Models::Document.where(index_name: index_name).delete_all
         Models::Term.where(index_name: index_name).delete_all
+        Models::IndexStat.where(index_name: index_name).delete_all
       end
-    ensure
-      invalidate_field_length_cache(index_name) if index_name
     end
 
     def type_casters
@@ -109,14 +110,12 @@ module ActiveSearchActiveRecord
       with_write_retry do
         replace_documents(index_name, [ document ])
       end
-      invalidate_field_length_cache(index_name)
     end
 
     def delete(index, id, routing: nil)
       ensure_tables_exist!
       index_name = index.index_name.to_s
       with_write_retry { remove_documents(index_name, [ id.to_s ]) }
-      invalidate_field_length_cache(index_name)
     end
 
     def flush(index, operations, **options)
@@ -144,7 +143,6 @@ module ActiveSearchActiveRecord
         remove_documents(index_name, removed_ids.to_a)
         replace_documents(index_name, final_documents.values)
       end
-      invalidate_field_length_cache(index_name)
     end
 
     def with_write_retry(max_retries: MAX_WRITE_RETRIES, busy_budget: SQLITE_BUSY_RETRY_BUDGET)
@@ -186,16 +184,42 @@ module ActiveSearchActiveRecord
     def replace_documents(index_name, documents)
       return if documents.empty?
 
-      payloads = documents.map { |document| document_payload(index_name, document) }
-        .sort_by { |payload| [ payload[:index_name], payload[:document_id] ] }
-      upsert_documents(payloads)
+      now = Time.current
+      entries = documents.map do |document|
+        lengths = field_lengths(document)
+        payload = document_payload(index_name, document, lengths: lengths, now: now)
+        [ payload, lengths ]
+      end.sort_by { |payload, _lengths| [ payload[:index_name], payload[:document_id] ] }
+
+      payloads = entries.map(&:first)
+      new_lengths_by_id = entries.to_h { |payload, lengths| [ payload[:document_id], lengths ] }
       doc_ids = payloads.map { |payload| payload[:document_id] }
+
+      # Insert stubs for new document_ids with field_lengths_json: nil so existing rows
+      # stay untouched and we can lock every target row before reading prior stats.
+      insert_document_stubs(payloads, now: now)
       locked_rows = pluck_in_chunks(
         Models::Document.where(index_name: index_name).order(:id).lock,
-        :document_id, doc_ids, :id, :document_id
+        :document_id, doc_ids, :id, :document_id, :field_lengths_json
       )
-      row_ids = locked_rows.to_h { |id, document_id| [ document_id, id ] }
+      row_ids = {}
+      stat_doc_deltas = Hash.new(0)
+      stat_length_deltas = Hash.new(0)
+      locked_rows.each do |id, document_id, old_lengths_json|
+        row_ids[document_id] = id
+        if old_lengths_json.nil?
+          stat_doc_deltas[DOCUMENT_COUNT_FIELD] += 1
+        else
+          JSON.parse(old_lengths_json).each do |field, length|
+            field_name = field.to_s
+            stat_doc_deltas[field_name] -= 1
+            stat_length_deltas[field_name] -= length.to_i
+          end
+        end
+      end
       locked_ids = row_ids.values
+
+      upsert_documents(payloads)
 
       deltas = Hash.new(0)
       old_pairs = pluck_in_chunks(Models::Posting.distinct, :document_row_id, locked_ids, :term_id, :document_row_id)
@@ -210,7 +234,12 @@ module ActiveSearchActiveRecord
       new_doc_terms = Set.new
 
       documents.each do |document|
-        row_id = row_ids.fetch(document.id.to_s)
+        doc_id = document.id.to_s
+        row_id = row_ids.fetch(doc_id)
+        new_lengths_by_id.fetch(doc_id).each do |field_name, length|
+          stat_doc_deltas[field_name] += 1
+          stat_length_deltas[field_name] += length.to_i
+        end
         document.search_fields.each do |field|
           value = document.data[field]
           next unless value.is_a?(String)
@@ -240,6 +269,7 @@ module ActiveSearchActiveRecord
       new_doc_terms.each { |term_text, _row_id| deltas[term_ids.fetch(term_text)] += 1 }
       deltas.delete_if { |_term_id, delta| delta.zero? }
       apply_term_id_deltas(deltas)
+      apply_stat_deltas(index_name, stat_doc_deltas, stat_length_deltas)
     end
 
     def remove_documents(index_name, document_ids)
@@ -248,11 +278,24 @@ module ActiveSearchActiveRecord
 
       rows = pluck_in_chunks(
         Models::Document.where(index_name: index_name).order(:id).lock,
-        :document_id, ids, :id, :document_id
+        :document_id, ids, :id, :document_id, :field_lengths_json
       )
       return if rows.empty?
 
       row_ids = rows.map(&:first)
+      stat_doc_deltas = Hash.new(0)
+      stat_length_deltas = Hash.new(0)
+      rows.each do |_id, _document_id, old_lengths_json|
+        next if old_lengths_json.nil?
+
+        stat_doc_deltas[DOCUMENT_COUNT_FIELD] -= 1
+        JSON.parse(old_lengths_json).each do |field, length|
+          field_name = field.to_s
+          stat_doc_deltas[field_name] -= 1
+          stat_length_deltas[field_name] -= length.to_i
+        end
+      end
+
       deltas = Hash.new(0)
       old_pairs = pluck_in_chunks(Models::Posting.distinct, :document_row_id, row_ids, :term_id, :document_row_id)
       old_pairs.each { |term_id, _document_row_id| deltas[term_id] -= 1 }
@@ -263,18 +306,39 @@ module ActiveSearchActiveRecord
 
       deltas.delete_if { |_term_id, delta| delta.zero? }
       apply_term_id_deltas(deltas)
+      apply_stat_deltas(index_name, stat_doc_deltas, stat_length_deltas)
     end
 
-    def document_payload(index_name, document)
-      now = Time.current
+    def document_payload(index_name, document, lengths: nil, now: Time.current)
+      lengths ||= field_lengths(document)
       {
         index_name: index_name,
         document_id: document.id.to_s,
         fields_json: JSON.generate(serializable_fields(document.data)),
-        field_lengths_json: JSON.generate(field_lengths(document)),
+        field_lengths_json: JSON.generate(lengths),
         created_at: now,
         updated_at: now
       }
+    end
+
+    def insert_document_stubs(payloads, now: Time.current)
+      stubs = payloads.map do |payload|
+        {
+          index_name: payload[:index_name],
+          document_id: payload[:document_id],
+          fields_json: "{}",
+          field_lengths_json: nil,
+          created_at: now,
+          updated_at: now
+        }
+      end
+      options = { record_timestamps: false }
+      if ActiveRecord::Base.connection.supports_insert_conflict_target?
+        options[:unique_by] = %i[index_name document_id]
+      end
+      stubs.each_slice(INSERT_CHUNK_SIZE) do |slice|
+        Models::Document.insert_all(slice, **options)
+      end
     end
 
     def upsert_documents(rows)
@@ -348,6 +412,45 @@ module ActiveSearchActiveRecord
         Models::Term.where(id: ids).update_all(
           "document_frequency = CASE id #{cases} ELSE document_frequency END"
         )
+      end
+    end
+
+    def apply_stat_deltas(index_name, doc_deltas, length_deltas)
+      fields = (doc_deltas.keys + length_deltas.keys).uniq.reject do |field|
+        doc_deltas[field].zero? && length_deltas[field].zero?
+      end.sort
+      return if fields.empty?
+
+      ensure_stat_rows(index_name, fields)
+      connection = ActiveRecord::Base.connection
+      fields.each_slice(DELTA_CHUNK_SIZE) do |slice|
+        doc_cases = slice.map do |field|
+          delta = doc_deltas[field].to_i
+          expression = delta >= 0 ? "document_count + #{delta}" : "document_count - #{delta.abs}"
+          "WHEN #{connection.quote(field)} THEN #{expression}"
+        end.join(" ")
+        len_cases = slice.map do |field|
+          delta = length_deltas[field].to_i
+          expression = delta >= 0 ? "length_sum + #{delta}" : "length_sum - #{delta.abs}"
+          "WHEN #{connection.quote(field)} THEN #{expression}"
+        end.join(" ")
+        Models::IndexStat.where(index_name: index_name, field: slice).update_all(
+          "document_count = CASE field #{doc_cases} ELSE document_count END, " \
+          "length_sum = CASE field #{len_cases} ELSE length_sum END"
+        )
+      end
+    end
+
+    def ensure_stat_rows(index_name, fields)
+      rows = fields.map do |field|
+        { index_name: index_name, field: field, document_count: 0, length_sum: 0 }
+      end
+      options = {}
+      if ActiveRecord::Base.connection.supports_insert_conflict_target?
+        options[:unique_by] = %i[index_name field]
+      end
+      rows.each_slice(INSERT_CHUNK_SIZE) do |slice|
+        Models::IndexStat.insert_all(slice, **options)
       end
     end
 
@@ -776,8 +879,9 @@ module ActiveSearchActiveRecord
       end
       return documents.to_h { |document| [ document[:id], 0.0 ] } if term_rows.empty?
 
-      averages = average_lengths(plan.index_name, plan.fields)
-      count = document_count(plan)
+      stats = index_stats(plan.index_name)
+      averages = average_lengths(plan.index_name, plan.fields, stats: stats)
+      count = stats[:document_count]
       document_ids = documents.map { |document| document[:id] }
       term_ids = term_rows.map(&:first)
       fields = plan.fields.map(&:to_s)
@@ -836,36 +940,28 @@ module ActiveSearchActiveRecord
       rows.uniq(&:first)
     end
 
-    def document_count(plan)
-      Models::Document.where(index_name: plan.index_name).count
+    def index_stats(index_name)
+      doc_count = 0
+      sums = {}
+      counts = {}
+      Models::IndexStat.where(index_name: index_name).pluck(:field, :document_count, :length_sum).each do |field, count, sum|
+        if field == DOCUMENT_COUNT_FIELD
+          doc_count = count.to_i
+        else
+          counts[field] = count.to_i
+          sums[field] = sum.to_i
+        end
+      end
+      { document_count: doc_count, sums: sums, counts: counts }
     end
 
-    def average_lengths(index_name, fields)
-      cache = field_length_cache(index_name)
+    def average_lengths(index_name, fields, stats: nil)
+      stats ||= index_stats(index_name)
       fields.to_h do |field|
-        sum = cache[:sums][field.to_s].to_f
-        count = cache[:counts][field.to_s].to_i
+        sum = stats[:sums][field.to_s].to_f
+        count = stats[:counts][field.to_s].to_i
         [ field, count.zero? ? 1.0 : sum / count ]
       end
-    end
-
-    def field_length_cache(index_name)
-      @field_length_cache ||= {}
-      @field_length_cache[index_name] ||= begin
-        sums = Hash.new(0)
-        counts = Hash.new(0)
-        Models::Document.where(index_name: index_name).pluck(:field_lengths_json).each do |json|
-          JSON.parse(json).each do |field, length|
-            sums[field.to_s] += length.to_i
-            counts[field.to_s] += 1
-          end
-        end
-        { sums: sums, counts: counts }
-      end
-    end
-
-    def invalidate_field_length_cache(index_name)
-      @field_length_cache&.delete(index_name)
     end
 
     def field_weight(fields, field)

@@ -68,6 +68,15 @@ def schema
     end
     add_index :active_search_ar_field_values, [ :document_row_id, :field ],
       name: "idx_active_search_ar_values_document_field"
+
+    create_table :active_search_ar_index_stats do |t|
+      t.string :index_name, null: false
+      t.string :field, null: false
+      t.bigint :document_count, null: false, default: 0
+      t.bigint :length_sum, null: false, default: 0
+    end
+    add_index :active_search_ar_index_stats, [ :index_name, :field ], unique: true,
+      name: "idx_active_search_ar_index_stats_index_field"
   end
 end
 

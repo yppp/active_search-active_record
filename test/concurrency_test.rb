@@ -387,5 +387,26 @@ class ConcurrencyTest < ActiveSearchActiveRecordTest
       assert_equal actual_dfs.fetch(term.id, 0), term.document_frequency,
         "document_frequency mismatch for term #{term.term.inspect}"
     end
+
+    expected_doc_count = ActiveSearchActiveRecord::Models::Document.where(index_name: index_name).count
+    expected_field_stats = Hash.new { |hash, key| hash[key] = [ 0, 0 ] }
+    ActiveSearchActiveRecord::Models::Document.where(index_name: index_name).pluck(:field_lengths_json).each do |json|
+      JSON.parse(json).each do |field, length|
+        entry = expected_field_stats[field]
+        entry[0] += 1
+        entry[1] += length.to_i
+      end
+    end
+
+    actual_stats = ActiveSearchActiveRecord::Models::IndexStat.where(index_name: index_name)
+      .pluck(:field, :document_count, :length_sum)
+      .to_h { |field, count, sum| [ field, [ count, sum ] ] }
+
+    assert_equal [ expected_doc_count, 0 ], actual_stats[ActiveSearchActiveRecord::Adapter::DOCUMENT_COUNT_FIELD],
+      "index document_count stat mismatch"
+    expected_field_stats.each do |field, (count, sum)|
+      assert_equal [ count, sum ], actual_stats[field],
+        "index field stat mismatch for #{field.inspect}"
+    end
   end
 end

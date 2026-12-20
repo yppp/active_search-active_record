@@ -1,4 +1,11 @@
+require "json"
+
 class UpgradeActiveSearchActiveRecordSchema < ActiveRecord::Migration[8.1]
+  INDEX_STATS_TABLE = :active_search_ar_index_stats
+  INDEX_STATS_INDEX_NAME = "idx_active_search_ar_index_stats_index_field"
+  DOCUMENT_COUNT_FIELD = ""
+  BACKFILL_BATCH_SIZE = 500
+
   FIELD_VALUE_INDEX_NAME = "idx_active_search_ar_values_document_field"
   LEGACY_FIELD_VALUE_INDEXES = [
     [ :field, :string_value, :document_row_id ],
@@ -19,9 +26,11 @@ class UpgradeActiveSearchActiveRecordSchema < ActiveRecord::Migration[8.1]
 
   def up
     upgrade_field_value_indexes
+    upgrade_index_stats
   end
 
   def down
+    downgrade_index_stats
     downgrade_field_value_indexes
   end
 
@@ -60,5 +69,80 @@ class UpgradeActiveSearchActiveRecordSchema < ActiveRecord::Migration[8.1]
     if index_exists?(:active_search_ar_field_values, name: FIELD_VALUE_INDEX_NAME)
       remove_index :active_search_ar_field_values, name: FIELD_VALUE_INDEX_NAME
     end
+  end
+
+  def upgrade_index_stats
+    unless table_exists?(INDEX_STATS_TABLE)
+      create_table INDEX_STATS_TABLE do |t|
+        t.string :index_name, null: false
+        t.string :field, null: false
+        t.bigint :document_count, null: false, default: 0
+        t.bigint :length_sum, null: false, default: 0
+      end
+      add_index INDEX_STATS_TABLE, [ :index_name, :field ], unique: true,
+        name: INDEX_STATS_INDEX_NAME
+    end
+
+    backfill_index_stats
+  end
+
+  def backfill_index_stats
+    return unless table_exists?(:active_search_ar_documents)
+    return if connection.select_value("SELECT COUNT(*) FROM #{INDEX_STATS_TABLE}").to_i.positive?
+
+    doc_counts = Hash.new(0)
+    field_stats = Hash.new { |hash, key| hash[key] = [ 0, 0 ] }
+    null_ids = []
+    last_id = 0
+
+    loop do
+      rows = connection.select_rows(
+        "SELECT id, index_name, field_lengths_json FROM active_search_ar_documents " \
+        "WHERE id > #{last_id} ORDER BY id LIMIT #{BACKFILL_BATCH_SIZE}"
+      )
+      break if rows.empty?
+
+      rows.each do |id, index_name, lengths_json|
+        last_id = id.to_i
+        doc_counts[index_name] += 1
+        if lengths_json.nil?
+          null_ids << last_id
+          next
+        end
+        JSON.parse(lengths_json).each do |field, length|
+          entry = field_stats[[ index_name, field.to_s ]]
+          entry[0] += 1
+          entry[1] += length.to_i
+        end
+      end
+    end
+
+    null_ids.each_slice(BACKFILL_BATCH_SIZE) do |slice|
+      connection.execute(
+        "UPDATE active_search_ar_documents SET field_lengths_json = '{}' WHERE id IN (#{slice.join(',')})"
+      )
+    end
+
+    stat_rows = []
+    doc_counts.sort_by(&:first).each do |index_name, count|
+      stat_rows << { index_name: index_name, field: DOCUMENT_COUNT_FIELD, document_count: count, length_sum: 0 }
+    end
+    field_stats.sort_by(&:first).each do |(index_name, field), (count, sum)|
+      stat_rows << { index_name: index_name, field: field, document_count: count, length_sum: sum }
+    end
+    return if stat_rows.empty?
+
+    stat_model = Class.new(ActiveRecord::Base) do
+      self.table_name = "active_search_ar_index_stats"
+    end
+    options = {}
+    options[:unique_by] = %i[index_name field] if connection.supports_insert_conflict_target?
+    stat_rows.each_slice(BACKFILL_BATCH_SIZE) do |slice|
+      stat_model.insert_all(slice, **options)
+    end
+  end
+
+  def downgrade_index_stats
+    drop_table INDEX_STATS_TABLE if table_exists?(INDEX_STATS_TABLE)
   end
 end

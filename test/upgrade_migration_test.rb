@@ -74,6 +74,54 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     connection.schema_cache.clear!
   end
 
+  test "schema upgrade migration creates and backfills index_stats idempotently" do
+    connection = ActiveRecord::Base.connection
+    schema_migration = load_schema_upgrade_migration_class
+
+    run_migration(:down, schema_migration)
+    connection.schema_cache.clear!
+    refute connection.table_exists?(:active_search_ar_index_stats)
+
+    now = Time.current
+    ActiveSearchActiveRecord::Models::Document.insert_all!([
+      { index_name: "alpha", document_id: "1", fields_json: "{}", field_lengths_json: '{"title":2,"content":5}', created_at: now, updated_at: now },
+      { index_name: "alpha", document_id: "2", fields_json: "{}", field_lengths_json: '{"title":4}', created_at: now, updated_at: now },
+      { index_name: "alpha", document_id: "3", fields_json: "{}", field_lengths_json: nil, created_at: now, updated_at: now },
+      { index_name: "beta", document_id: "1", fields_json: "{}", field_lengths_json: '{"body":7}', created_at: now, updated_at: now }
+    ])
+
+    run_migration(:up, schema_migration)
+    connection.schema_cache.clear!
+    assert connection.table_exists?(:active_search_ar_index_stats)
+
+    stats = ActiveSearchActiveRecord::Models::IndexStat.pluck(:index_name, :field, :document_count, :length_sum)
+      .to_h { |idx, field, count, sum| [ [ idx, field ], [ count, sum ] ] }
+    assert_equal [ 3, 0 ], stats[ [ "alpha", "" ] ]
+    assert_equal [ 2, 6 ], stats[ [ "alpha", "title" ] ]
+    assert_equal [ 1, 5 ], stats[ [ "alpha", "content" ] ]
+    assert_equal [ 1, 0 ], stats[ [ "beta", "" ] ]
+    assert_equal [ 1, 7 ], stats[ [ "beta", "body" ] ]
+
+    # NULL field_lengths_json rows are normalized to "{}".
+    assert_equal "{}", ActiveSearchActiveRecord::Models::Document.find_by!(index_name: "alpha", document_id: "3").field_lengths_json
+
+    # Idempotent second run does not double-count.
+    run_migration(:up, schema_migration)
+    stats_again = ActiveSearchActiveRecord::Models::IndexStat.pluck(:index_name, :field, :document_count, :length_sum)
+      .to_h { |idx, field, count, sum| [ [ idx, field ], [ count, sum ] ] }
+    assert_equal stats, stats_again
+  ensure
+    run_migration(:up, schema_migration) unless connection.table_exists?(:active_search_ar_index_stats)
+    unless connection.indexes(:active_search_ar_field_values).any? { |idx| idx.columns == %w[document_row_id field] }
+      connection.add_index :active_search_ar_field_values, [ :document_row_id, :field ],
+        name: "idx_active_search_ar_values_document_field"
+    end
+    schema_migration::LEGACY_FIELD_VALUE_INDEX_NAMES.each do |name|
+      connection.remove_index :active_search_ar_field_values, name: name if connection.index_exists?(:active_search_ar_field_values, name: name)
+    end
+    connection.schema_cache.clear!
+  end
+
   private
 
   def load_upgrade_migration_class

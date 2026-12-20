@@ -399,6 +399,7 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal 0, ActiveSearchActiveRecord::Models::Posting.count
     assert_equal 0, ActiveSearchActiveRecord::Models::FieldValue.count
     assert_equal 0, ActiveSearchActiveRecord::Models::Term.where(index_name: @index.index_name.to_s).count
+    assert_equal 0, ActiveSearchActiveRecord::Models::IndexStat.where(index_name: @index.index_name.to_s).count
   end
 
   test "chunked IN queries preserve exact results with small chunk size" do

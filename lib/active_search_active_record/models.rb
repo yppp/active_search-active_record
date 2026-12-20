@@ -41,5 +41,9 @@ module ActiveSearchActiveRecord
         public_send("#{value_type}_value")
       end
     end
+
+    class IndexStat < Base
+      self.table_name = "active_search_ar_index_stats"
+    end
   end
 end

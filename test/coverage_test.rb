@@ -85,6 +85,43 @@ class CoverageTest < ActiveSearchActiveRecordTest
     end
   end
 
+  test "incremental index stats stay fresh across adapters and across replace and remove deltas" do
+    reader = ActiveSearchActiveRecord::Adapter.new
+    writer = ActiveSearchActiveRecord::Adapter.new
+    index_name = @index.index_name.to_s
+
+    index_document("1", title: "Ruby one", content: "alpha beta", adapter: writer)
+    assert_in_delta 2.0, reader.send(:average_lengths, index_name, [ :title, :content ])[:title], 0.001
+    assert_in_delta 2.0, reader.send(:average_lengths, index_name, [ :title, :content ])[:content], 0.001
+
+    # Replace document 1 removing :content and extending :title; add doc 2 with empty :content.
+    index_document("1", title: "Ruby one two three", adapter: writer)
+    index_document("2", title: "Ruby", content: "", adapter: writer)
+
+    stats = ActiveSearchActiveRecord::Models::IndexStat.where(index_name: index_name).pluck(:field, :document_count, :length_sum)
+      .to_h { |field, count, sum| [ field, [ count, sum ] ] }
+    assert_equal [ 2, 0 ], stats[ActiveSearchActiveRecord::Adapter::DOCUMENT_COUNT_FIELD]
+    assert_equal [ 2, 5 ], stats["title"]
+    assert_equal [ 1, 0 ], stats["content"]
+
+    averages = reader.send(:average_lengths, index_name, [ :title, :content ])
+    assert_in_delta 2.5, averages[:title], 0.001
+    assert_in_delta 1.0, averages[:content], 0.001
+
+    writer.remove(@index, "1")
+    stats_after = ActiveSearchActiveRecord::Models::IndexStat.where(index_name: index_name).pluck(:field, :document_count, :length_sum)
+      .to_h { |field, count, sum| [ field, [ count, sum ] ] }
+    assert_equal [ 1, 0 ], stats_after[ActiveSearchActiveRecord::Adapter::DOCUMENT_COUNT_FIELD]
+    assert_equal [ 1, 1 ], stats_after["title"]
+    assert_equal [ 1, 0 ], stats_after["content"]
+
+    # Reader immediately sees writer's score without touching writer instance.
+    reader_scores = search("Ruby", adapter: reader)[:results].to_h { |row| [ row[:id], row[:score] ] }
+    writer_scores = search("Ruby", adapter: writer)[:results].to_h { |row| [ row[:id], row[:score] ] }
+    assert_equal writer_scores.keys, reader_scores.keys
+    reader_scores.each { |id, score| assert_in_delta writer_scores[id], score, 1e-9 }
+  end
+
   test "quoted Japanese phrases require consecutive characters in one field" do
     index_document("1", title: "全文検索", content: "別")
     index_document("2", title: "全文と検索", content: "別")

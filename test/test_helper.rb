@@ -81,6 +81,15 @@ def define_asar_test_schema!
     end
     add_index :active_search_ar_field_values, [ :document_row_id, :field ],
       name: "idx_active_search_ar_values_document_field"
+
+    create_table :active_search_ar_index_stats, force: true do |t|
+      t.string :index_name, null: false
+      t.string :field, null: false
+      t.bigint :document_count, null: false, default: 0
+      t.bigint :length_sum, null: false, default: 0
+    end
+    add_index :active_search_ar_index_stats, [ :index_name, :field ], unique: true,
+      name: "idx_active_search_ar_index_stats_index_field"
   end
 end
 
@@ -96,6 +105,7 @@ class ActiveSearchActiveRecordTest < ActiveSupport::TestCase
     ActiveSearchActiveRecord::Models::FieldValue.delete_all
     ActiveSearchActiveRecord::Models::Document.delete_all
     ActiveSearchActiveRecord::Models::Term.delete_all
+    ActiveSearchActiveRecord::Models::IndexStat.delete_all
   end
 
   def define_index(name = :articles, &block)
