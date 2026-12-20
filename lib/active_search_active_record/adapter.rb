@@ -37,8 +37,8 @@ module ActiveSearchActiveRecord
     ].freeze
 
     def ping
-      connection = ActiveRecord::Base.connection
-      TABLE_NAMES.all? { |table| connection.data_source_exists?(table) }
+      connection = Models::Base.connection
+      model_table_names.all? { |table| connection.data_source_exists?(table) }
     rescue ActiveRecord::ActiveRecordError
       false
     end
@@ -95,8 +95,19 @@ module ActiveSearchActiveRecord
 
     private
 
+    def model_table_names
+      [
+        Models::Document,
+        Models::Term,
+        Models::Posting,
+        Models::FieldValue,
+        Models::IndexStat
+      ].map(&:table_name)
+    end
+
     def ensure_tables_exist!
-      missing = TABLE_NAMES.reject { |table| ActiveRecord::Base.connection.data_source_exists?(table) }
+      connection = Models::Base.connection
+      missing = model_table_names.reject { |table| connection.data_source_exists?(table) }
       return if missing.empty?
 
       raise ActiveRecord::StatementInvalid,
@@ -333,7 +344,7 @@ module ActiveSearchActiveRecord
         }
       end
       options = { record_timestamps: false }
-      if ActiveRecord::Base.connection.supports_insert_conflict_target?
+      if Models::Base.connection.supports_insert_conflict_target?
         options[:unique_by] = %i[index_name document_id]
       end
       stubs.each_slice(INSERT_CHUNK_SIZE) do |slice|
@@ -346,7 +357,7 @@ module ActiveSearchActiveRecord
         update_only: %i[fields_json field_lengths_json updated_at],
         record_timestamps: false
       }
-      if ActiveRecord::Base.connection.supports_insert_conflict_target?
+      if Models::Base.connection.supports_insert_conflict_target?
         options[:unique_by] = %i[index_name document_id]
       end
       rows.each_slice(INSERT_CHUNK_SIZE) do |slice|
@@ -363,7 +374,7 @@ module ActiveSearchActiveRecord
       end
 
       options = {}
-      if ActiveRecord::Base.connection.supports_insert_conflict_target?
+      if Models::Base.connection.supports_insert_conflict_target?
         options[:unique_by] = %i[index_name term]
       end
       rows.each_slice(INSERT_CHUNK_SIZE) do |slice|
@@ -422,7 +433,7 @@ module ActiveSearchActiveRecord
       return if fields.empty?
 
       ensure_stat_rows(index_name, fields)
-      connection = ActiveRecord::Base.connection
+      connection = Models::Base.connection
       fields.each_slice(DELTA_CHUNK_SIZE) do |slice|
         doc_cases = slice.map do |field|
           delta = doc_deltas[field].to_i
@@ -446,7 +457,7 @@ module ActiveSearchActiveRecord
         { index_name: index_name, field: field, document_count: 0, length_sum: 0 }
       end
       options = {}
-      if ActiveRecord::Base.connection.supports_insert_conflict_target?
+      if Models::Base.connection.supports_insert_conflict_target?
         options[:unique_by] = %i[index_name field]
       end
       rows.each_slice(INSERT_CHUNK_SIZE) do |slice|
@@ -588,11 +599,11 @@ module ActiveSearchActiveRecord
     end
 
     def prefix_like_pattern(prefix)
-      "#{ActiveRecord::Base.sanitize_sql_like(prefix, "\\")}%"
+      "#{Models::Base.sanitize_sql_like(prefix, "\\")}%"
     end
 
     def prefix_like_sql
-      "term LIKE ? ESCAPE #{ActiveRecord::Base.connection.quote("\\")}"
+      "term LIKE ? ESCAPE #{Models::Base.connection.quote("\\")}"
     end
 
     def documents_for_clause(plan, clause)
@@ -651,7 +662,7 @@ module ActiveSearchActiveRecord
           rows.concat(
             Models::Posting.where(term_id: term_slice, document_row_id: doc_slice, field: fields)
               .joins(:term)
-              .pluck(:document_row_id, :field, "active_search_ar_terms.term", :positions_json)
+              .pluck(:document_row_id, :field, "#{Models::Term.table_name}.term", :positions_json)
           )
         end
       end
@@ -1014,7 +1025,7 @@ module ActiveSearchActiveRecord
         term_ids.each_slice(query_chunk_size) do |term_slice|
           Models::Posting.joins(:term)
             .where(term_id: term_slice, document_row_id: doc_slice, field: fields)
-            .pluck(:document_row_id, :field, "active_search_ar_terms.term")
+            .pluck(:document_row_id, :field, "#{Models::Term.table_name}.term")
             .each do |doc_id, field, term|
               matched[[ doc_id, field ]] << term
             end

@@ -258,8 +258,14 @@ with a native full-text engine.
   mode unless widened in your migration.
 - Routing values are accepted but ignored. All indexes share the same tables;
   a declared route field still acts as an ordinary filter.
-- The adapter uses the application's single Active Record connection. It does
-  not provide a separate search-database connection or a separate transaction.
+- The adapter uses `ActiveSearchActiveRecord::Models::Base` for all queries,
+  transactions, schema checks, and SQL quoting. By default it shares the
+  application's primary Active Record connection. To point the search tables at
+  a separate database connection, configure `Models::Base.connects_to` (or
+  `Models::Base.establish_connection`) in an initializer; you can also override
+  `table_name` on the classes under `ActiveSearchActiveRecord::Models` if you
+  need custom table names or prefixes. Routing values remain accepted but
+  ignored, and a single adapter instance does not manage multiple connections.
 - `index_prefix` is supplied by Active Search's base adapter and is included
   in the stored index name. The prefix does not create a separate database,
   table, or connection.

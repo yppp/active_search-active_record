@@ -445,4 +445,31 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal old_time.to_i, doc.created_at.to_i
     assert_operator doc.updated_at, :>, old_time
   end
+
+  test "adapter routes connection checks and SQL escaping through Models::Base" do
+    base_class = ActiveSearchActiveRecord::Models::Base
+    original_connection = base_class.method(:connection)
+    original_sanitize = base_class.method(:sanitize_sql_like)
+    connection_calls = 0
+    sanitize_calls = 0
+
+    base_class.define_singleton_method(:connection) do
+      connection_calls += 1
+      original_connection.call
+    end
+    base_class.define_singleton_method(:sanitize_sql_like) do |*args|
+      sanitize_calls += 1
+      original_sanitize.call(*args)
+    end
+
+    assert @adapter.ping
+    assert_operator connection_calls, :>=, 1
+
+    index_document("1", title: "Ruby", content: "Guide")
+    assert_equal 1, search("rub*")[:total]
+    assert_operator sanitize_calls, :>=, 1
+  ensure
+    base_class.singleton_class.remove_method(:connection) if base_class.singleton_class.method_defined?(:connection, false)
+    base_class.singleton_class.remove_method(:sanitize_sql_like) if base_class.singleton_class.method_defined?(:sanitize_sql_like, false)
+  end
 end
