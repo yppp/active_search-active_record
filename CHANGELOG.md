@@ -33,6 +33,50 @@ All notable changes to `active_search-active_record` are documented in this file
   `[]` documents and `reject(field: nil)` keeps them while `hit.fields` stays
   `[]`. No schema migration is required (reindex existing documents that have
   `[]` if you need missing-value filters to distinguish them from `nil`).
+- **Highlighting NFKC normalization, word boundaries, and `word_snippet`**:
+  grouped `\X` grapheme clusters and trailing combining/modifier/Hangul Jamo
+  marks before NFKC normalization in `normalize_with_offsets` so NFD Latin and
+  decomposed kana (e.g. `cafe\u0301`, `か\u3099い`, `は\u309Aん`, `ｶ\uFF9E`)
+  highlight accurately; switched `mark_matches` to scan with
+  `Tokenizer::RUN_PATTERN` so `foo-bar`, `foo.bar`, and `foo_bar` are not
+  partially marked for `"foo"`; switched `word_snippet` to `marked.split` and
+  shifted the window start back near end-of-text to honor the requested word
+  count.
+- **Prefix query tokenization (including multi-character CJK prefixes)**:
+  updated `QueryParser#parse` to strip repeated trailing `*`, route prefix
+  inputs through `Tokenizer.query_units`, and require preceding units as exact
+  terms while matching the last unit as a prefix within the same clause (fixing
+  `foo**`, `(prog*`, `ruby/prog*`, and 3+ character CJK prefixes such as
+  `全文検索*`).
+- **Clause- and phrase-position-scoped scoring and highlighting**: computed
+  per-document, per-field matched clauses and phrase token positions once via
+  `matched_postings_for` and reused them across `score_documents` and
+  `preload_matched_terms`, preventing unmatched `operator: :or` clause
+  fragments and solo phrase tokens from inflating BM25 scores or highlights.
+- **`Array` of `String` text fields**: tokenized string arrays with a
+  1-position gap between elements in `replace_documents`, `field_lengths`, and
+  `highlights_for` so phrases do not span elements while counting only real
+  tokens in field length (note: `rails-active_search` `0.1.0` currently
+  restricts `multiple: true` in `define_index` to `integer`, `string`, and
+  `datetime` and validates scalar text fields).
+- **`nil` elements in `multiple: true` arrays**: compacted `nil` elements in
+  `field_values_for` (falling through to the `"empty"` presence marker when
+  all elements are `nil`) instead of coercing them to `""`/`0`/`0.0`/`nil` or
+  raising `NoMethodError` on `:date`/`:datetime`.
+- **Upgrade migration multi-DB backfill and MySQL downgrade safety**: routed
+  `UpgradeActiveSearchActiveRecordSchema#backfill_index_stats` inserts through
+  the migration's `connection` instead of an anonymous `ActiveRecord::Base`
+  subclass, and checked `MAX(OCTET_LENGTH(...))` across all MySQL
+  `MEDIUMTEXT` columns before issuing any `change_column` DDL on `down`.
+- **Concurrent delete-race retry and deterministic lock ordering**: detected
+  rows deleted between stub insert and lock in `replace_documents` (raising
+  retryable `ActiveRecord::Deadlocked` instead of unretried `KeyError`),
+  locked documents in global `id`-ascending order across multi-chunk batches,
+  and consolidated `flush` so all `Document` rows are locked before applying
+  net `Term` and `IndexStat` deltas once.
+- **Minor defensive guards**: clamped negative `offset`/`limit` to `0`,
+  returned `""` from `word_snippet`/`character_snippet` for non-positive
+  sizes, and guarded `score_documents` against `nil` `field_lengths_json`.
 
 ## 0.2.1 (alpha) - 2026-12-20
 

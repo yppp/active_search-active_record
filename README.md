@@ -65,9 +65,11 @@ The upgrade generator emits two idempotent migrations:
   creates and backfills `active_search_ar_index_stats` from existing
   `active_search_ar_documents` rows, and on MySQL widens `fields_json`,
   `field_lengths_json`, and `positions_json` from `TEXT` to `MEDIUMTEXT`
-  (preserving `LONGTEXT` if already wider). Rolling back reverses the index
-  and table changes and refuses to shrink MySQL `MEDIUMTEXT` columns back to
-  `TEXT` if any row exceeds 65,535 bytes.
+  (preserving `LONGTEXT` if already wider). Backfill inserts run through the
+  migration's `connection` for multi-database setups. Rolling back reverses the
+  index and table changes and validates all three MySQL `MEDIUMTEXT` columns
+  before running any `TEXT` downgrade DDL (refusing to shrink if any row
+  exceeds 65,535 bytes).
 - `UseUtf8mb4BinCollationForActiveSearchArTerms` converts MySQL
   `active_search_ar_terms.term` to `utf8mb4_bin` if not already set (no-op on
   SQLite and PostgreSQL; irreversible on `down`).
@@ -163,7 +165,12 @@ non-script marks such as `ー` U+30FC); `.`, `_`, and `-` remain inside a run
 only when they occur between word characters. Hiragana, Katakana, Han, and
 Hangul runs emit character unigrams and bigrams. A one-character CJK query
 uses its unigram; a longer CJK query requires all of its bigrams. Field
-length counts word tokens plus CJK characters, not emitted bigrams.
+length counts word tokens plus CJK characters, not emitted bigrams. When a
+`text` field contains an `Array` of `String` elements, elements are tokenized
+with a one-position gap so phrases do not span elements (virtual gaps are not
+counted in field length; note that `rails-active_search` `0.1.0` currently
+restricts `multiple: true` in `define_index` to `integer`, `string`, and
+`datetime` and validates scalar text fields).
 
 Text queries find candidates through the postings table and compute BM25
 relevance in Ruby using incremental per-index statistics from
@@ -185,7 +192,8 @@ Article.search("ruby rails", operator: :or)  # either term
 Article.search("全文検索 python", operator: :or) # (全文 AND 文検 AND 検索) OR python
 Article.search('"ruby programming"')         # consecutive terms in one field
 Article.search('"全文 検索"')                  # preserves token positions across spaces
-Article.search("prog*")                      # NFKC-normalized prefix (LIKE wildcards escaped)
+Article.search("prog*")                      # tokenizer-normalized prefix (LIKE wildcards escaped)
+Article.search("全文検索*")                    # CJK bigrams + prefix on the final unit
 Article.search("検索")                         # Japanese bigram
 Article.search("検")                           # Japanese single-character query
 ```
@@ -193,7 +201,11 @@ Article.search("検")                           # Japanese single-character quer
 Empty quoted phrases (`""`) are ignored as clauses; if a non-empty query
 produces zero tokens (for example `""`, `"???"`, `"*"`, or `"+++"`), it
 returns zero matches rather than every document in the index. Blank or `nil`
-queries remain filter-only scans.
+queries remain filter-only scans. Prefix queries strip repeated trailing `*`
+and pass the remainder through the tokenizer: preceding units in the same
+chunk (for example `ruby/prog*` or `全文検索*`) are required as exact terms,
+and the final unit uses prefix matching only when the normalized token ends
+with a word or CJK character.
 
 Text search can be restricted to declared text fields (and BM25 scoring is
 scoped to those fields):
@@ -212,9 +224,13 @@ Highlighting supports the default HTML markers, custom per-field markers,
 `snippet: true` (defaults to 140 visible characters, safe for both English and
 CJK), and word- or character-based snippets. Character snippets preserve
 highlight marker pairs instead of slicing inside `<mark>` tags, raw
-`\uE000`/`\uE001` characters are stripped before marking, and NFKC/overlapping
-matches are normalized and merged. A field with no matching text has no
-highlight entry.
+`\uE000`/`\uE001` characters are stripped before marking, NFD/NFKC and
+overlapping matches are normalized and merged, word boundaries match the
+tokenizer's word-run rules (so `foo-bar` is not partially marked for `foo`),
+and only satisfied clauses and matched phrase positions contribute to BM25
+scores and highlights. A field with no matching text has no highlight entry.
+Non-positive snippet sizes omit the highlight entry, and negative `offset` or
+`limit` values are clamped to `0`.
 
 ## Benchmark and performance ceiling
 
