@@ -201,11 +201,13 @@ module ActiveSearchActiveRecord
       def mark_matches(text, terms, term_positions: nil, start_position: 0)
         open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
         close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
-        clean = text.delete("#{open_marker}#{close_marker}")
+        markers = "#{open_marker}#{close_marker}"
         lookup = term_positions || (terms.empty? ? {} : terms.reject(&:empty?).to_h { |term| [ term, :all ] })
-        return clean if lookup.empty?
+        return text.delete(markers) if lookup.empty?
 
-        normalized, raw_starts, raw_ends = normalize_with_offsets(clean)
+        # Keep embedded markers as non-word separators during normalization and scanning
+        # so tokens and positions match Tokenizer.tokenize; strip them only on output.
+        normalized, raw_starts, raw_ends = normalize_with_offsets(text)
         intervals = []
         position = start_position
 
@@ -238,18 +240,19 @@ module ActiveSearchActiveRecord
             position += 1
           end
         end
-        return clean if intervals.empty?
+        return text.delete(markers) if intervals.empty?
 
         merged = merge_intervals(intervals)
-        chars = clean.chars
+        chars = text.chars
         result = +""
         cursor = 0
         merged.each do |start_index, end_index|
-          result << chars[cursor...start_index].join if start_index > cursor
-          result << open_marker << chars[start_index...end_index].join << close_marker
+          result << chars[cursor...start_index].join.delete(markers) if start_index > cursor
+          segment = chars[start_index...end_index].join.delete(markers)
+          result << open_marker << segment << close_marker unless segment.empty?
           cursor = end_index
         end
-        result << chars[cursor..].join if cursor < chars.length
+        result << chars[cursor..].join.delete(markers) if cursor < chars.length
         result
       end
 

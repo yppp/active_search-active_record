@@ -563,6 +563,37 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal 1, cjk_hl.scan("</mark>").length
   end
 
+  test "highlighting keeps embedded markers as token separators without shifting positions (V-2)" do
+    opts = ActiveSearch::Highlighting::Options.new(true)
+    # Bypass ActiveSearch::Document marker stripping (rails-active_search 0.1.0 strips
+    # U+E000/U+E001 on ingestion) to verify mark_matches stays aligned with Tokenizer.tokenize
+    # if stored text ever contains embedded markers.
+    raw_doc = Struct.new(:id, :data, :definition, :search_fields) do
+      def narrow_to(_definition) = self
+    end
+    @adapter.add(@index, raw_doc.new(
+      "1",
+      { title: "foo\uE000bar\uE001 baz", content: "日\uE000本 語" },
+      @index.definition,
+      @index.definition.search_fields
+    ))
+
+    foo_hl = search("foo", highlight_opts: opts)[:results].first[:highlights][:title]
+    assert_equal "<mark>foo</mark>bar baz", foo_hl
+
+    bar_hl = search("bar", highlight_opts: opts)[:results].first[:highlights][:title]
+    assert_equal "foo<mark>bar</mark> baz", bar_hl
+
+    phrase_hl = search('"bar baz"', highlight_opts: opts)[:results].first[:highlights][:title]
+    assert_equal "foo<mark>bar</mark> <mark>baz</mark>", phrase_hl
+
+    assert_equal 0, search("foobar", highlight_opts: opts)[:total]
+    assert_equal 0, search("日本", highlight_opts: opts)[:total]
+
+    cjk_hl = search("日", highlight_opts: opts)[:results].first[:highlights][:content]
+    assert_equal "<mark>日</mark>本 語", cjk_hl
+  end
+
   test "highlighting matches NFD accented Latin and decomposed kana" do
     opts = ActiveSearch::Highlighting::Options.new(true)
     index_document("1", title: "cafe\u0301", content: "か\u3099い は\u309Aん ｶ\uFF9E")
