@@ -77,6 +77,26 @@ All notable changes to `active_search-active_record` are documented in this file
 - **Minor defensive guards**: clamped negative `offset`/`limit` to `0`,
   returned `""` from `word_snippet`/`character_snippet` for non-positive
   sizes, and guarded `score_documents` against `nil` `field_lengths_json`.
+- **Unbounded `limit: nil` pagination**: checked `raw_query.limit.nil?` before
+  `respond_to?(:to_i)` in `Adapter::QueryBuilding#execute_query` so `limit: nil`
+  returns all results after `offset` instead of coercing to `0` while keeping
+  upstream `LIMIT_UNSET` sentinel handling intact.
+- **Embedded marker token boundaries during highlighting**: kept
+  `\uE000`/`\uE001` as non-word separators during normalization and scanning in
+  `Adapter::Highlighting#mark_matches` and stripped them only while assembling
+  output so tokens and phrase positions stay aligned with `Tokenizer.tokenize`.
+- **Missing-tables guard on `search`**: called `ensure_tables_exist!` at the
+  start of `Adapter::QueryBuilding#execute_query` so missing tables raise the
+  documented error with `missing_index?(error) == true` consistently with write
+  and schema operations.
+- **Multi-chunk `REPEATABLE-READ` document locking**: updated
+  `Adapter::Writing#lock_document_rows` to re-read missing `document_id`s with
+  `.order(:id).lock` (matching `term_ids_for`) before locking in global `id`
+  order so concurrently committed rows are observed under snapshot isolation.
+- **Non-negative BM25 IDF under drifted stats**: used
+  `effective_count = [ count, document_frequency ].max` in
+  `Adapter::Scoring#score_documents` so concurrent deletes or drifted stats
+  cannot produce negative IDF scores or invert term-frequency rankings.
 
 ## 0.2.1 (alpha) - 2026-12-20
 
