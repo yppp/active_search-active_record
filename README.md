@@ -315,93 +315,153 @@ containing all phrase terms (0 documents matched those two adjacent random
 terms in this seed). These numbers are on SQLite only and are not a comparison
 with a native full-text engine.
 
-## Limitations
+## Non-goals and unsupported behavior
 
-- Candidate text queries use postings, but BM25 scoring and phrase/highlight
-  processing finish in Ruby. Latency grows with the candidate set; a term
-  matching nearly every document is slow.
-- Filter-only queries scan document and field-value rows rather than compiling
-  all predicates into one SQL query.
-- Filterable values use an entity-attribute-value table. It is flexible but
-  adds rows and does not preserve database-native constraints or column types.
-- There is no stemming, synonym expansion, typo tolerance, fuzzy matching,
-  aggregation, grouping, autocomplete, or advanced highlighting analysis.
-- **Non-Latin, non-CJK scripts** (such as Cyrillic, Greek, Arabic, Hebrew,
-  Devanagari, and Thai) are tokenized as whole word runs without dictionary
-  segmentation or script-specific stemming/diacritic folding (so unspaced
-  scripts such as Thai match space-delimited runs rather than sub-words).
-- **Pre-existing empty collections (`[]`)**: `multiple: true` fields indexed
-  as `[]` now write a `value_type: "empty"` presence marker row in
-  `active_search_ar_field_values` (no migration needed). Documents indexed
-  before this change with `[]` values must be reindexed for
-  `filter(field: nil)` / `reject(field: nil)` to distinguish them from `nil`.
-- **MySQL column limits:** `active_search_ar_terms.term` is `VARCHAR(255)` (to
-  stay within InnoDB unique index key limits under `utf8mb4`), so very long
-  tokens (such as long URLs or hashes) will fail on MySQL strict mode. On
-  MySQL, fresh installs and `active_search_active_record:upgrade` define
-  `fields_json`, `field_lengths_json`, and `positions_json` as `MEDIUMTEXT`
-  (`limit: 16_777_215`, ~16 MB); payloads exceeding 16 MB require widening
-  further to `LONGTEXT` in your migration. Existing 0.1.0 MySQL installs that
-  still have `TEXT` (65,535 bytes) should run
-  `bin/rails generate active_search_active_record:upgrade` and migrate.
-- Routing values are accepted but ignored. All indexes share the same tables;
-  a declared route field still acts as an ordinary filter.
-- The adapter uses `ActiveSearchActiveRecord::Models::Base` for all queries,
-  transactions, schema checks, and SQL quoting. By default it shares the
-  application's primary Active Record connection. To point the search tables at
-  a separate database connection, configure `Models::Base.connects_to` (or
-  `Models::Base.establish_connection`) in an initializer; you can also override
-  `table_name` on the classes under `ActiveSearchActiveRecord::Models` if you
-  need custom table names or prefixes. Routing values remain accepted but
-  ignored, and a single adapter instance does not manage multiple connections.
-- `index_prefix` is supplied by Active Search's base adapter and is included
-  in the stored index name. The prefix does not create a separate database,
-  table, or connection.
-- The postings table grows with token occurrences and fields. Its unique key
-  is `[term_id, document_row_id, field]`, and term rows remain after their
-  document frequency reaches zero.
-- The test suite and multi-connection same-document concurrency tests have been
-  verified on SQLite, PostgreSQL 16.16, and MySQL 8.0.46. MariaDB, older
-  PostgreSQL/MySQL versions, and multi-process deployments have not been tested,
-  and performance benchmarks have only been measured on SQLite.
-- **MySQL collation note:** Fresh installs automatically set
-  `collation: "utf8mb4_bin"` on `active_search_ar_terms.term`. If your table was
-  created with a case/accent-insensitive collation (such as
-  `utf8mb4_0900_ai_ci`), run `bin/rails generate
-  active_search_active_record:upgrade` and migrate. The generated
-  `UseUtf8mb4BinCollationForActiveSearchArTerms` migration is idempotent,
-  irreversible on `down`, and a no-op on SQLite/PostgreSQL (the companion
-  `UpgradeActiveSearchActiveRecordSchema` migration runs on all three
-  databases).
-- On MySQL under `REPEATABLE-READ`, `term_ids_for` re-reads missing terms with
-  a locking read so concurrent term inserts resolve without `KeyError`, and
-  `document_frequency` updates use incremental atomic SQL deltas
-  (`document_frequency + delta` / `- delta`) sorted by `term_id`. Calling the
-  adapter inside an outer transaction that already established a snapshot can
-  still observe stale posting rows when computing old-term deltas for a
-  document modified elsewhere before the lock.
-- Database errors matching `CLIENT_ERRORS` (`ActiveRecord::StatementInvalid`
-  and `ActiveRecord::ConnectionNotEstablished`) are wrapped in
-  `ActiveSearch::AdapterError` (with the original exception on `cause`), and
-  `inspect_schema` returns `state: :missing` when the adapter's tables have not
-  been migrated yet.
-- On SQLite, configure a connection `timeout` (Rails defaults to 5000 ms) for
-  concurrent writers. Separate from the `MAX_WRITE_RETRIES` (3) retry limit for
-  `RecordNotUnique`/`Deadlocked`, the adapter retries
-  `ActiveRecord::StatementTimeout` wrapping `SQLite3::BusyException` within a
-  bounded 2.0 s total monotonic time budget (`10 ms` initial backoff, doubling
-  up to `250 ms`). Once the budget is exhausted (including when a single wait
-  exceeds 2.0 s because the connection `timeout` is longer than the budget),
-  the write raises `ActiveSearch::AdapterError` wrapping
-  `ActiveRecord::StatementTimeout` (whose `cause` is `SQLite3::BusyException`).
-  Generic `ActiveRecord::StatementTimeout` errors are not retried.
-- On PostgreSQL, a real `PG::TRDeadlockDetected` inside a caller's *outer*
-  transaction aborts the entire transaction block rather than only the
-  adapter's savepoint, so the adapter's retry cannot recover it. Retries
+This adapter is intentionally small and portable across SQLite, PostgreSQL, and
+MySQL using ordinary Active Record tables. The limitations below are deliberate
+or known constraints, not bugs:
+
+### Search features not provided
+
+- **No stemming, synonyms, typo tolerance, or fuzzy matching**: the adapter
+  performs exact token matching after Unicode NFKC normalization and downcasing
+  to avoid language dictionaries and external analyzers.
+- **No aggregation or grouping**: result sets return matching hits and totals
+  only, keeping the query path simple across three SQL dialects.
+- **No autocomplete or suggest API**: there is no dedicated suggestion index or
+  completion scorer beyond basic trailing-`*` prefix matching.
+- **No geo search**: geographic distance filters and sorting are outside the
+  scope of the five-table EAV schema.
+- **No vector or semantic search**: the adapter uses an inverted index and BM25
+  scoring only, with no embeddings or nearest-neighbor storage.
+- **No native full-text engines or external search servers**: avoiding
+  Elasticsearch, OpenSearch, SQLite FTS5, PostgreSQL `tsvector`/GIN, and MySQL
+  `FULLTEXT` is the core premise of the gem.
+- **No dictionary segmentation or script-specific folding for non-Latin,
+  non-CJK scripts**: Cyrillic, Greek, Arabic, Hebrew, Devanagari, Thai, and
+  similar scripts are indexed as whole word runs so the gem carries no language
+  dictionaries (so unspaced scripts like Thai match space-delimited runs).
+
+### Tokenization and query semantics
+
+- **Exact-cluster emoji matching (no skin-tone, ZWJ, or variation-selector
+  folding)**: each `\X` emoji cluster is indexed verbatim so distinct glyphs
+  (`👍` vs `👍🏽`, `👨‍👩‍👧‍👦` vs `👨`, `❤` vs `❤️`) do not conflate; NFKC still
+  normalizes fullwidth keycaps such as `１️⃣` to `1️⃣`.
+- **Katakana long-vowel mark `ー` (U+30FC) is not tokenized**: intentional and
+  covered by tests so Japanese non-script marks (along with combining
+  dakuten/handakuten U+3099/U+309A and iteration marks) do not emit standalone
+  word tokens.
+- **Standalone combining marks and variation selectors produce no token**:
+  combining marks only attach to a preceding base character; variation selectors
+  (`\uFE00`–`\uFE0F`, `\u{E0100}`–`\u{E01EF}`) are stripped inside non-emoji CJK
+  runs and excluded from non-CJK word tokens so they cannot create stray terms
+  or split bigrams.
+- **Prefix search semantics are limited to trailing `*` on the final token**:
+  repeated trailing `*` are stripped and preceding units in the same chunk must
+  match exactly (`ruby/prog*` requires `ruby` and prefix-matches `prog`);
+  prefix matching runs only when the normalized token ends with a word or CJK
+  character (so `🔥*` and `foo!\u0301*` match as exact terms), and CJK
+  multi-character prefixes (`全文検索*`) match the final bigram with `LIKE`
+  rather than unsegmented runs (leading or mid-token wildcards are not
+  supported).
+- **Non-empty queries producing zero tokens return zero matches**: inputs like
+  `"???"`, `'""'`, `"*"`, or `"+++"` avoid accidentally returning every
+  document, while blank or `nil` queries remain filter-only scans.
+- **Highlighting and pagination edge cases**: fields with no matching text or
+  non-positive snippet sizes omit the highlight entry, and negative `offset` or
+  `limit` values are clamped to `0`.
+- **Multiple-value text field support depends on upstream validation**: the
+  adapter tokenizes `Array` of `String` text fields with a one-position gap, but
+  `rails-active_search` `0.1.0` currently restricts `multiple: true` in
+  `define_index` to `integer`, `string`, and `datetime`.
+
+### Architecture, storage, and performance
+
+- **Candidate-set materialization before `LIMIT`**: text queries resolve
+  candidate document IDs and finish BM25 scoring, phrase checks, sorting, and
+  highlighting in Ruby, so latency grows with the candidate set rather than
+  stopping early at `LIMIT`.
+- **Filter-only scans**: filter-only queries load document and field-value rows
+  and evaluate predicates in Ruby instead of compiling all filters into a single
+  SQL query.
+- **Performance ceiling vs native FTS and search servers**: this adapter targets
+  small-to-medium indexes where simplicity matters more than sub-10 ms latency
+  on high-frequency terms or multi-thousand-document scans; benchmarks have only
+  been measured on SQLite.
+- **EAV `field_values` layout**: storing filter/sort values in one EAV table
+  keeps the schema portable but adds rows and does not enforce database-native
+  column types or constraints.
+- **Pre-existing empty collections (`[]`) need reindexing**: `multiple: true`
+  fields indexed as `[]` write a `value_type: "empty"` presence marker row, so
+  documents indexed before that change must be reindexed for `filter(field:
+  nil)` / `reject(field: nil)` to distinguish `[]` from `nil`.
+- **Zero-DF term rows are not pruned**: term rows stay in
+  `active_search_ar_terms` after `document_frequency` reaches `0` to avoid
+  extra delete contention and locking on hot write paths (and
+  `active_search_ar_postings` grows with token occurrences and fields under
+  unique key `[term_id, document_row_id, field]`).
+- **Routing values are ignored; single connection per adapter**: all indexes
+  share the same five tables and `index_prefix` only prefixes stored
+  `index_name` values (a declared route field still acts as an ordinary
+  filter). To use a separate database or custom table names, configure
+  `ActiveSearchActiveRecord::Models::Base.connects_to` /
+  `establish_connection` or override `table_name` on classes under
+  `ActiveSearchActiveRecord::Models`.
+- **`has_search` callbacks run after commit**: model indexing runs in
+  `after_commit` rather than inside the model's transaction so uncommitted
+  changes are never indexed; direct adapter writes participate in the caller's
+  Active Record transaction.
+- **Alpha contract**: both `rails-active_search` (`0.1.0`, commit `1fb3967`) and
+  this adapter are alpha software; the adapter contract and internal table
+  layout may change before `1.0`.
+
+### Database compatibility and concurrency caveats
+
+- **Untested databases and deployments**: CI and multi-connection concurrency
+  tests run on SQLite, PostgreSQL 16, and MySQL 8; MariaDB, older
+  PostgreSQL/MySQL versions, and multi-process deployments are not tested.
+- **MySQL `REPEATABLE-READ` stale delta caveat**: `term_ids_for` re-reads
+  missing terms with a locking read and `document_frequency` updates use
+  incremental SQL deltas sorted by `term_id`, but calling the adapter inside an
+  outer transaction with an existing snapshot can still observe stale posting
+  rows when computing old-term deltas for a document modified elsewhere before
+  the lock.
+- **PostgreSQL outer-transaction deadlock**: a real `PG::TRDeadlockDetected`
+  inside a caller's outer transaction aborts the whole transaction block rather
+  than just the adapter's savepoint, so the retry cannot recover it; retries
   recover cleanly at top-level transactions (the normal `after_commit` / direct
   `adapter.add` path).
+- **MySQL column and collation limits**: `active_search_ar_terms.term` is
+  `VARCHAR(255)` (InnoDB unique-index limit under `utf8mb4`), so very long
+  tokens fail in strict mode; `fields_json`, `field_lengths_json`, and
+  `positions_json` use `MEDIUMTEXT` (~16 MB) on fresh installs and after
+  running `active_search_active_record:upgrade` (wider payloads require
+  `LONGTEXT`). Fresh installs set `collation: "utf8mb4_bin"` on
+  `active_search_ar_terms.term`; older `0.1.0` installs using
+  `utf8mb4_0900_ai_ci` should run `bin/rails generate
+  active_search_active_record:upgrade` and migrate (reindex if collisions
+  occurred). The generated `UseUtf8mb4BinCollationForActiveSearchArTerms`
+  migration is idempotent, irreversible on `down`, and a no-op on
+  SQLite/PostgreSQL.
+- **SQLite write contention and timeouts**: configure a connection `timeout`
+  (Rails defaults to 5000 ms) for concurrent writers. Separate from
+  `MAX_WRITE_RETRIES` (3) for `RecordNotUnique`/`Deadlocked`, the adapter
+  retries `ActiveRecord::StatementTimeout` wrapping `SQLite3::BusyException`
+  within a 2.0 s monotonic time budget (`10 ms` initial backoff, doubling up to
+  `250 ms`), then raises `ActiveSearch::AdapterError` wrapping the timeout;
+  generic `ActiveRecord::StatementTimeout` errors are not retried.
+- **Error wrapping and missing tables**: database errors matching
+  `CLIENT_ERRORS` (`ActiveRecord::StatementInvalid` and
+  `ActiveRecord::ConnectionNotEstablished`) are wrapped in
+  `ActiveSearch::AdapterError` (original exception on `cause`), and
+  `inspect_schema` returns `state: :missing` when the adapter's tables have not
+  been migrated yet.
 
 ## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for bug-report guidelines, PR
+requirements, and test setup.
 
 Run the test suite with:
 
