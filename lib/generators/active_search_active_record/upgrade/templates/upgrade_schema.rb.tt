@@ -142,13 +142,14 @@ class UpgradeActiveSearchActiveRecordSchema < ActiveRecord::Migration[8.1]
     end
     return if stat_rows.empty?
 
-    stat_model = Class.new(ActiveRecord::Base) do
-      self.table_name = "active_search_ar_index_stats"
-    end
-    options = {}
-    options[:unique_by] = %i[index_name field] if connection.supports_insert_conflict_target?
+    quoted_table = connection.quote_table_name(INDEX_STATS_TABLE)
+    columns = %w[index_name field document_count length_sum]
+    quoted_columns = columns.map { |col| connection.quote_column_name(col) }.join(", ")
     stat_rows.each_slice(BACKFILL_BATCH_SIZE) do |slice|
-      stat_model.insert_all(slice, **options)
+      values_sql = slice.map do |row|
+        "(#{columns.map { |col| connection.quote(row.fetch(col.to_sym)) }.join(', ')})"
+      end.join(", ")
+      connection.execute("INSERT INTO #{quoted_table} (#{quoted_columns}) VALUES #{values_sql}")
     end
   end
 
@@ -173,6 +174,7 @@ class UpgradeActiveSearchActiveRecordSchema < ActiveRecord::Migration[8.1]
   def downgrade_mysql_text_columns
     return unless connection.adapter_name.match?(/mysql/i)
 
+    columns_to_shrink = []
     MEDIUMTEXT_COLUMNS.each do |table, column|
       next unless table_exists?(table)
 
@@ -187,7 +189,11 @@ class UpgradeActiveSearchActiveRecordSchema < ActiveRecord::Migration[8.1]
           "Cannot shrink #{table}.#{column} from MEDIUMTEXT to TEXT: existing row is #{max_bytes} bytes (> #{TEXT_LIMIT})."
       end
 
-      change_column table, column, :text, limit: TEXT_LIMIT, null: col.null
+      columns_to_shrink << [ table, column, col.null ]
+    end
+
+    columns_to_shrink.each do |table, column, nullable|
+      change_column table, column, :text, limit: TEXT_LIMIT, null: nullable
     end
   end
 end

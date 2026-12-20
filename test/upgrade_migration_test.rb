@@ -133,6 +133,100 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     end
   end
 
+  class SecondaryBackfillTestRecord < ActiveRecord::Base
+    self.abstract_class = true
+  end
+
+  test "backfill_index_stats writes to the migration connection rather than the primary database" do
+    skip "SQLite multi-DB backfill test" unless ActiveRecord::Base.connection.adapter_name.match?(/sqlite/i)
+
+    require "tmpdir"
+    schema_migration = load_schema_upgrade_migration_class
+    tmpdir = Dir.mktmpdir("asar-multidb-backfill")
+    pool_config = SecondaryBackfillTestRecord.establish_connection(
+      adapter: "sqlite3",
+      database: File.join(tmpdir, "search.sqlite3")
+    )
+    secondary_conn = SecondaryBackfillTestRecord.connection
+
+    secondary_conn.create_table :active_search_ar_documents do |t|
+      t.string :index_name, null: false
+      t.string :document_id, null: false
+      t.text :fields_json
+      t.text :field_lengths_json
+      t.timestamps
+    end
+    secondary_conn.create_table :active_search_ar_index_stats do |t|
+      t.string :index_name, null: false
+      t.string :field, null: false
+      t.bigint :document_count, null: false, default: 0
+      t.bigint :length_sum, null: false, default: 0
+    end
+    secondary_conn.add_index :active_search_ar_index_stats, [ :index_name, :field ], unique: true
+
+    now = secondary_conn.quote(Time.current.utc.to_s)
+    secondary_conn.execute(
+      "INSERT INTO active_search_ar_documents (index_name, document_id, fields_json, field_lengths_json, created_at, updated_at) " \
+      "VALUES ('sec', '1', '{}', '{\"title\":3}', #{now}, #{now})"
+    )
+
+    migration = schema_migration.new
+    migration.define_singleton_method(:connection) { secondary_conn }
+    migration.send(:backfill_index_stats)
+
+    # Primary DB must stay completely untouched.
+    assert_equal 0, ActiveSearchActiveRecord::Models::IndexStat.count
+
+    # Secondary DB must contain the backfilled stats.
+    stats = secondary_conn.select_rows("SELECT index_name, field, document_count, length_sum FROM active_search_ar_index_stats")
+      .to_h { |idx, field, count, sum| [ [ idx, field ], [ count, sum ] ] }
+    assert_equal [ 1, 0 ], stats[[ "sec", "" ]]
+    assert_equal [ 1, 3 ], stats[[ "sec", "title" ]]
+  ensure
+    SecondaryBackfillTestRecord.remove_connection if pool_config
+    FileUtils.remove_entry(tmpdir) if tmpdir && File.exist?(tmpdir)
+  end
+
+  test "downgrade_mysql_text_columns validates all columns before running any change_column DDL" do
+    schema_migration = load_schema_upgrade_migration_class
+    col_struct = Struct.new(:name, :limit, :null)
+    change_calls = []
+
+    fake_conn = Object.new
+    fake_conn.define_singleton_method(:adapter_name) { "Mysql2" }
+    fake_conn.define_singleton_method(:table_exists?) { |_table| true }
+    fake_conn.define_singleton_method(:data_source_exists?) { |_table| true }
+    fake_conn.define_singleton_method(:quote_table_name) { |name| "`#{name}`" }
+    fake_conn.define_singleton_method(:quote_column_name) { |name| "`#{name}`" }
+    fake_conn.define_singleton_method(:columns) do |table|
+      case table
+      when :active_search_ar_documents
+        [
+          col_struct.new("fields_json", schema_migration::MEDIUMTEXT_LIMIT, true),
+          col_struct.new("field_lengths_json", schema_migration::MEDIUMTEXT_LIMIT, true)
+        ]
+      when :active_search_ar_postings
+        [ col_struct.new("positions_json", schema_migration::MEDIUMTEXT_LIMIT, true) ]
+      else
+        []
+      end
+    end
+    fake_conn.define_singleton_method(:select_value) do |sql|
+      sql.include?("positions_json") ? schema_migration::TEXT_LIMIT + 1 : 100
+    end
+    fake_conn.define_singleton_method(:change_column) do |*args, **kwargs|
+      change_calls << [ args, kwargs ]
+    end
+
+    migration = schema_migration.new
+    migration.define_singleton_method(:connection) { fake_conn }
+    migration.define_singleton_method(:table_exists?) { |_table| true }
+    migration.define_singleton_method(:change_column) { |*args, **kwargs| change_calls << [ args, kwargs ] }
+
+    assert_raises(ActiveRecord::IrreversibleMigration) { migration.send(:downgrade_mysql_text_columns) }
+    assert_empty change_calls, "Expected no change_column DDL before all columns pass OCTET_LENGTH check"
+  end
+
   private
 
   def column_for(connection, table, column)
