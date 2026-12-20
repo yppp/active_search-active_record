@@ -946,4 +946,36 @@ class AdapterTest < ActiveSearchActiveRecordTest
     lengths = JSON.parse(row.field_lengths_json)
     assert_equal 4, lengths["title"]
   end
+
+  test "highlighting composes Hangul compatibility and halfwidth jamo like Tokenizer#normalize (V-2)" do
+    opts = ActiveSearch::Highlighting::Options.new(true)
+    index_document(
+      "1",
+      title: "\u1100\u314F ruby",
+      content: "\u3131\u314F\u3133 \u1100\uFFC2 \uAC00\uFFA3 \u3260\u314F a\u314F"
+    )
+
+    # Exact Hangul syllable highlight and following phrase position stay aligned.
+    ga = search("가", fields: [ :title ], highlight_opts: opts)[:results]
+    assert_equal [ "1" ], ga.map { |row| row[:id] }
+    assert_equal "<mark>\u1100\u314F</mark> ruby", ga.first[:highlights][:title]
+
+    phrase = search('"가 ruby"', fields: [ :title ], highlight_opts: opts)[:results]
+    assert_equal [ "1" ], phrase.map { |row| row[:id] }
+    assert_equal "<mark>\u1100\u314F</mark> <mark>ruby</mark>", phrase.first[:highlights][:title]
+
+    open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
+    close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
+    assert_equal "\u1100\u314F #{open_marker}ruby#{close_marker}",
+      @adapter.send(:mark_matches, "\u1100\u314F ruby", nil, term_positions: { "ruby" => [ 1 ] })
+
+    # Compatibility L+V+T, halfwidth V/T, and circled Hangul L+V all compose identically to NFKC.
+    assert_includes search("갃", highlight_opts: opts)[:results].first[:highlights][:content], "<mark>\u3131\u314F\u3133</mark>"
+    assert_includes search("갃", highlight_opts: opts)[:results].first[:highlights][:content], "<mark>\uAC00\uFFA3</mark>"
+    assert_includes search("가", fields: [ :content ], highlight_opts: opts)[:results].first[:highlights][:content], "<mark>\u1100\uFFC2</mark>"
+    assert_includes search("가", fields: [ :content ], highlight_opts: opts)[:results].first[:highlights][:content], "<mark>\u3260\u314F</mark>"
+
+    # Non-composable trailing compatibility vowel does not get swallowed into the preceding token highlight.
+    assert_includes search("a", fields: [ :content ], highlight_opts: opts)[:results].first[:highlights][:content], "<mark>a</mark>\u314F"
+  end
 end

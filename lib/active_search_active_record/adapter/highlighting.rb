@@ -270,7 +270,7 @@ module ActiveSearchActiveRecord
         result
       end
 
-      NFKC_JOIN_NEXT = /\A[\p{M}\uFF9E\uFF9F\u1160-\u11FF]/
+      NFKC_JOIN_NEXT = /\A[\p{M}\uFF9E\uFF9F]/
 
       def normalize_with_offsets(text)
         normalized = +""
@@ -281,16 +281,20 @@ module ActiveSearchActiveRecord
 
         text.scan(/\X/) do |cluster|
           cluster_len = cluster.length
-          if !groups.empty? && NFKC_JOIN_NEXT.match?(cluster)
-            groups.last[0] << cluster
-            groups.last[2] = raw_index + cluster_len
+          cluster_nfkc = cluster.ascii_only? ? cluster : cluster.unicode_normalize(:nfkc)
+          if !groups.empty? && nfkc_joins_previous?(groups.last[3], cluster, cluster_nfkc)
+            prev = groups.last
+            prev[0] << cluster
+            prev[2] = raw_index + cluster_len
+            prev[3] = composed_tail_ord(prev[3], cluster_nfkc)
           else
-            groups << [ cluster.dup, raw_index, raw_index + cluster_len ]
+            tail_ord = cluster_nfkc.empty? ? nil : cluster_nfkc[-1].ord
+            groups << [ cluster.dup, raw_index, raw_index + cluster_len, tail_ord ]
           end
           raw_index += cluster_len
         end
 
-        groups.each do |raw_chunk, start_offset, end_offset|
+        groups.each do |raw_chunk, start_offset, end_offset, _tail_ord|
           norm = raw_chunk.unicode_normalize(:nfkc).downcase
           norm.each_char do |norm_char|
             normalized << norm_char
@@ -299,6 +303,34 @@ module ActiveSearchActiveRecord
           end
         end
         [ normalized, raw_starts, raw_ends ]
+      end
+
+      def nfkc_joins_previous?(prev_ord, cluster, cluster_nfkc)
+        return true if NFKC_JOIN_NEXT.match?(cluster) || NFKC_JOIN_NEXT.match?(cluster_nfkc)
+        return false if prev_ord.nil? || cluster_nfkc.empty?
+
+        curr_ord = cluster_nfkc[0].ord
+        if (0x1100..0x1112).include?(prev_ord)
+          (0x1161..0x1175).include?(curr_ord)
+        elsif (0xAC00..0xD7A3).include?(prev_ord) && ((prev_ord - 0xAC00) % 28).zero?
+          (0x11A8..0x11C2).include?(curr_ord)
+        else
+          false
+        end
+      end
+
+      def composed_tail_ord(prev_ord, cluster_nfkc)
+        return prev_ord if cluster_nfkc.empty?
+
+        if cluster_nfkc.length == 1 && !prev_ord.nil?
+          curr_ord = cluster_nfkc[0].ord
+          if (0x1100..0x1112).include?(prev_ord) && (0x1161..0x1175).include?(curr_ord)
+            return 0xAC00 + ((prev_ord - 0x1100) * 21 + (curr_ord - 0x1161)) * 28
+          elsif (0xAC00..0xD7A3).include?(prev_ord) && ((prev_ord - 0xAC00) % 28).zero? && (0x11A8..0x11C2).include?(curr_ord)
+            return prev_ord + (curr_ord - 0x11A7)
+          end
+        end
+        cluster_nfkc[-1].ord
       end
 
       def merge_intervals(intervals)
