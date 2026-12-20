@@ -41,7 +41,11 @@ module ActiveSearchActiveRecord
           compare_documents(left, right, raw_query, scores, sort_values)
         end
         offset = [ raw_query.offset.to_i, 0 ].max
-        limit = raw_query.limit.respond_to?(:to_i) ? [ raw_query.limit.to_i, 0 ].max : nil
+        limit = if raw_query.limit.nil? || !raw_query.limit.respond_to?(:to_i)
+          nil
+        else
+          [ raw_query.limit.to_i, 0 ].max
+        end
         page = limit.nil? ? sorted.drop(offset) : sorted.drop(offset).first(limit)
         matched_terms_map = preload_matched_terms(page, raw_query, resolved_terms: resolved_terms,
           matched_postings: matched_postings)

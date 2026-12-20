@@ -377,6 +377,9 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal 5, search("Ruby", limit: 0)[:total]
     assert_equal 0, search("Ruby", limit: -1)[:results].length
     assert_equal 5, search("Ruby", offset: -3)[:results].length
+    assert_equal 5, search("Ruby", limit: nil)[:results].length
+    assert_equal 3, search("Ruby", limit: nil, offset: 2)[:results].length
+    assert_equal 5, search("Ruby", limit: nil, offset: nil)[:results].length
   end
 
   test "returns typed fields" do
