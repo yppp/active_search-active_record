@@ -17,7 +17,11 @@ module ActiveSearchActiveRecord
           matched_terms = matched_terms_map[[ document[:id], field.to_s ]]
           next if matched_terms.nil? || matched_terms.empty?
 
-          marked = mark_matches(text, matched_terms)
+          marked = if matched_terms.is_a?(Hash)
+            mark_matches(text, nil, term_positions: matched_terms)
+          else
+            mark_matches(text, matched_terms)
+          end
           field_options = plan.highlight_opts.for_field(field.to_sym)
           marked = snippet(marked, field_options) if field_options.snippet?
           fragment = ActiveSearch::Highlighting.fragment(marked, field_options)
@@ -25,29 +29,37 @@ module ActiveSearchActiveRecord
         end
       end
 
-      def preload_matched_terms(documents, plan, resolved_terms: nil)
+      def preload_matched_terms(documents, plan, resolved_terms: nil, matched_postings: nil)
         return {} if !plan.highlight_opts || documents.empty?
 
         fields = ActiveSearch::Highlighting.fields_for(plan.fields.map(&:to_s), plan.highlight_opts).map(&:to_s)
         return {} if fields.empty?
 
         resolved_terms ||= resolve_query_terms(plan)
-        term_ids = resolved_terms[:all_rows].map(&:first)
-        return {} if term_ids.empty?
+        term_rows = resolved_terms[:all_rows]
+        return {} if term_rows.empty?
 
-        rows = fetch_postings(
-          term_ids: term_ids,
-          document_ids: documents.map { |document| document[:id] },
-          fields: fields,
-          columns: [ :document_row_id, :field, "#{Models::Term.table_name}.term" ],
-          join_term: true
-        )
+        term_name_by_id = term_rows.to_h { |term_id, term, _df| [ term_id, term ] }
+        document_ids = documents.map { |document| document[:id] }
+        matched_postings ||= matched_postings_for(
+          document_ids, plan, fields: plan.fields.map(&:to_s), resolved_terms: resolved_terms
+        ).first
 
-        matched = Hash.new { |hash, key| hash[key] = [] }
-        rows.each do |doc_id, field, term|
-          matched[[ doc_id, field ]] << term
+        matched = {}
+        document_ids.each do |doc_id|
+          doc_fields = matched_postings[doc_id]
+          next if doc_fields.nil? || doc_fields.empty?
+
+          fields.each do |field|
+            term_specs = doc_fields[field]
+            next if term_specs.nil? || term_specs.empty?
+
+            matched[[ doc_id, field ]] = term_specs.each_with_object({}) do |(term_id, spec), hash|
+              term = term_name_by_id[term_id]
+              hash[term] = spec if term
+            end
+          end
         end
-        matched.transform_values!(&:uniq)
         matched
       end
 

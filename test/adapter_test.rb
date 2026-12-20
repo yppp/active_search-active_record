@@ -533,6 +533,43 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal leading_ws, @adapter.send(:word_snippet, leading_ws, 4)
   end
 
+  test "phrase and OR scoring and highlighting exclude unmatched clauses and solo phrase tokens" do
+    opts = ActiveSearch::Highlighting::Options.new(true)
+
+    # Case 1: phrase query must not highlight or score solo tokens in the same or another field.
+    index_document("1", title: "ruby programming and solo ruby", content: "only ruby here")
+    index_document("2", title: "ruby programming", content: "guide")
+
+    phrase_res = search('"ruby programming"', highlight_opts: opts)[:results]
+    doc1 = phrase_res.find { |row| row[:id] == "1" }
+    doc2 = phrase_res.find { |row| row[:id] == "2" }
+
+    assert_equal "<mark>ruby</mark> <mark>programming</mark> and solo ruby", doc1[:highlights][:title]
+    refute_includes doc1[:highlights], :content
+
+    # Compute expected score for doc1 using ONLY title ruby (tf=1) and title programming (tf=1).
+    idf_ruby = Math.log(1 + ((2 - 2 + 0.5) / (2 + 0.5)))
+    idf_prog = Math.log(1 + ((2 - 2 + 0.5) / (2 + 0.5)))
+    avg_title = (5 + 2) / 2.0
+    denom_doc1 = 1.2 * (0.25 + 0.75 * 5 / avg_title)
+    expected_doc1_score = (idf_ruby + idf_prog) * ((1 * 2.2) / (1 + denom_doc1))
+    assert_in_delta expected_doc1_score, doc1[:score], 1e-6
+    assert_operator doc2[:score], :>, doc1[:score]
+
+    # Case 2: OR query must not highlight or score an unsatisfied multi-term CJK clause fragment.
+    index_document("3", title: "全文", content: "python")
+    or_res = search("全文検索 python", operator: :or, highlight_opts: opts)[:results]
+    assert_equal [ "3" ], or_res.map { |row| row[:id] }
+    doc3 = or_res.first
+    refute_includes doc3[:highlights], :title
+    assert_equal "<mark>python</mark>", doc3[:highlights][:content]
+
+    idf_python = Math.log(1 + ((3 - 1 + 0.5) / (1 + 0.5)))
+    avg_content = (3 + 1 + 1) / 3.0
+    expected_doc3_score = idf_python * ((1 * 2.2) / (1 + 1.2 * (0.25 + 0.75 * 1 / avg_content)))
+    assert_in_delta expected_doc3_score, doc3[:score], 1e-6
+  end
+
   test "field-restricted scoring does not leak BM25 score from unrequested fields" do
     index_document("1", title: "Ruby", content: "Python")
     index_document("2", title: "Ruby", content: "Ruby " * 50)

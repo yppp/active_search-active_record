@@ -30,7 +30,11 @@ module ActiveSearchActiveRecord
         total = filtered_ids.length
 
         document_rows = load_document_rows(raw_query.index_name, filtered_ids)
-        scores = score_documents(document_rows, raw_query, resolved_terms: resolved_terms)
+        matched_postings, tf_map = matched_postings_for(
+          filtered_ids, raw_query, fields: raw_query.fields.map(&:to_s), resolved_terms: resolved_terms
+        )
+        scores = score_documents(document_rows, raw_query, resolved_terms: resolved_terms,
+          matched_postings: matched_postings, tf_map: tf_map)
         sort_values = load_sort_values(filtered_ids, raw_query, field_values)
 
         sorted = document_rows.sort do |left, right|
@@ -39,7 +43,8 @@ module ActiveSearchActiveRecord
         offset = raw_query.offset.to_i
         limit = raw_query.limit.respond_to?(:to_i) ? raw_query.limit.to_i : nil
         page = limit.nil? ? sorted.drop(offset) : sorted.drop(offset).first(limit)
-        matched_terms_map = preload_matched_terms(page, raw_query, resolved_terms: resolved_terms)
+        matched_terms_map = preload_matched_terms(page, raw_query, resolved_terms: resolved_terms,
+          matched_postings: matched_postings)
 
         { total: total, results: page.map { |document| result_for(document, raw_query, scores[document[:id]], matched_terms_map) } }
       end
@@ -86,6 +91,130 @@ module ActiveSearchActiveRecord
           end
         end
         rows
+      end
+
+      def matched_postings_for(document_ids, plan, fields:, resolved_terms:, postings: nil)
+        matches = Hash.new { |hash, doc_id| hash[doc_id] = Hash.new { |field_hash, field| field_hash[field] = {} } }
+        return [ matches, {} ] if document_ids.empty? || fields.empty? || plan.clauses.empty?
+
+        term_rows = resolved_terms[:all_rows]
+        return [ matches, {} ] if term_rows.empty?
+
+        need_positions = plan.clauses.any?(&:phrase)
+        columns = [ :term_id, :document_row_id, :field, :term_frequency ]
+        columns << :positions_json if need_positions
+        postings ||= fetch_postings(
+          term_ids: term_rows.map(&:first),
+          document_ids: document_ids,
+          fields: fields,
+          columns: columns
+        )
+
+        by_doc_term = Hash.new { |hash, doc_id| hash[doc_id] = Hash.new { |term_hash, tid| term_hash[tid] = [] } }
+        by_doc_field = Hash.new { |hash, doc_id| hash[doc_id] = Hash.new { |field_hash, field| field_hash[field] = {} } }
+        tf_map = {}
+        positions_raw = {}
+
+        postings.each do |row|
+          term_id, doc_id, field, tf, pos_json = row
+          by_doc_term[doc_id][term_id] << field
+          by_doc_field[doc_id][field][term_id] = true
+          tf_map[[ doc_id, field, term_id ]] = tf
+          positions_raw[[ doc_id, field, term_id ]] = pos_json if need_positions
+        end
+
+        parsed_positions = {}
+        positions_for = lambda do |doc_id, field, term_id|
+          key = [ doc_id, field, term_id ]
+          parsed_positions[key] ||= begin
+            json = positions_raw[key]
+            json ? JSON.parse(json).to_set : Set.new
+          end
+        end
+
+        record_all = lambda do |doc_id, term_id|
+          by_doc_term[doc_id][term_id].each do |field|
+            matches[doc_id][field][term_id] = :all
+          end
+        end
+
+        record_position = lambda do |doc_id, field, term_id, pos|
+          current = matches[doc_id][field][term_id]
+          next if current == :all
+
+          (matches[doc_id][field][term_id] = current || Set.new) << pos
+        end
+
+        plan.clauses.each do |clause|
+          if clause.prefix
+            next if clause.terms.empty?
+
+            exact_terms = clause.terms[0...-1].uniq
+            exact_ids = exact_terms.filter_map { |term| resolved_terms[:exact][term]&.first }
+            next if exact_ids.length < exact_terms.length
+
+            prefix_ids = resolved_terms[:prefix].fetch(clause.terms.last, []).map(&:first)
+            next if prefix_ids.empty?
+
+            document_ids.each do |doc_id|
+              doc_terms = by_doc_term[doc_id]
+              next unless exact_ids.all? { |tid| doc_terms.key?(tid) }
+
+              matched_prefix_ids = prefix_ids.select { |tid| doc_terms.key?(tid) }
+              next if matched_prefix_ids.empty?
+
+              exact_ids.each { |tid| record_all.call(doc_id, tid) }
+              matched_prefix_ids.each { |tid| record_all.call(doc_id, tid) }
+            end
+          elsif clause.phrase
+            next if clause.terms.empty?
+
+            clause_term_ids = clause.terms.map { |term| resolved_terms[:exact][term]&.first }
+            next if clause_term_ids.any?(&:nil?)
+
+            req_ids = clause_term_ids.uniq
+            offsets = clause.positions || Array.new(clause.terms.length) { |index| index }
+
+            document_ids.each do |doc_id|
+              doc_terms = by_doc_term[doc_id]
+              next unless req_ids.all? { |tid| doc_terms.key?(tid) }
+
+              by_doc_field[doc_id].each do |field, field_terms|
+                next unless req_ids.all? { |tid| field_terms.key?(tid) }
+
+                pos_sets = clause_term_ids.map { |tid| positions_for.call(doc_id, field, tid) }
+                next if pos_sets.any?(&:empty?)
+
+                anchor_index = pos_sets.each_index.min_by { |index| pos_sets[index].size }
+                anchor_offset = offsets[anchor_index]
+
+                pos_sets[anchor_index].each do |anchor_pos|
+                  base = anchor_pos - anchor_offset
+                  next unless clause_term_ids.each_index.all? { |index| pos_sets[index].include?(base + offsets[index]) }
+
+                  clause_term_ids.each_with_index do |tid, index|
+                    record_position.call(doc_id, field, tid, base + offsets[index])
+                  end
+                end
+              end
+            end
+          else
+            required_terms = clause.terms.uniq
+            next if required_terms.empty?
+
+            req_ids = required_terms.filter_map { |term| resolved_terms[:exact][term]&.first }
+            next if req_ids.length < required_terms.length
+
+            document_ids.each do |doc_id|
+              doc_terms = by_doc_term[doc_id]
+              next unless req_ids.all? { |tid| doc_terms.key?(tid) }
+
+              req_ids.each { |tid| record_all.call(doc_id, tid) }
+            end
+          end
+        end
+
+        [ matches, tf_map ]
       end
 
       def candidate_ids(plan, resolved_terms: nil)

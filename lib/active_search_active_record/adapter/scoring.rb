@@ -3,37 +3,42 @@ module ActiveSearchActiveRecord
     module Scoring
       private
 
-      def score_documents(documents, plan, resolved_terms: nil)
+      def score_documents(documents, plan, resolved_terms: nil, matched_postings: nil, tf_map: nil)
         return {} if documents.empty?
 
         resolved_terms ||= resolve_query_terms(plan)
         term_rows = resolved_terms[:all_rows]
         return documents.to_h { |document| [ document[:id], 0.0 ] } if term_rows.empty?
 
+        document_ids = documents.map { |document| document[:id] }
+        if matched_postings.nil? || tf_map.nil?
+          matched_postings, tf_map = matched_postings_for(
+            document_ids, plan, fields: plan.fields.map(&:to_s), resolved_terms: resolved_terms
+          )
+        end
+
         stats = index_stats(plan.index_name)
         averages = average_lengths(plan.index_name, plan.fields, stats: stats)
         count = stats[:document_count]
-        document_ids = documents.map { |document| document[:id] }
-        posting_rows = fetch_postings(
-          term_ids: term_rows.map(&:first),
-          document_ids: document_ids,
-          fields: plan.fields.map(&:to_s),
-          columns: [ :term_id, :document_row_id, :field, :term_frequency ]
-        )
-        postings_by_term = posting_rows.group_by(&:first).transform_values do |rows|
-          rows.group_by { |row| row[1] }
+        idf_by_id = term_rows.to_h do |term_id, _term, document_frequency|
+          [ term_id, Math.log(1 + ((count - document_frequency + 0.5) / (document_frequency + 0.5))) ]
         end
         lengths = documents.to_h { |document| [ document[:id], JSON.parse(document[:field_lengths_json]) ] }
 
         document_ids.to_h do |document_id|
-          score = term_rows.sum do |term_id, _term, document_frequency|
-            idf = Math.log(1 + ((count - document_frequency + 0.5) / (document_frequency + 0.5)))
-            postings_by_term.fetch(term_id, {}).fetch(document_id, []).sum do |posting|
-              length = lengths[document_id][posting[2]].to_i
-              tf = posting[3]
-              average = averages.fetch(posting[2], 1.0)
-              weight = field_weight(posting[2])
-              idf * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * length / [ average, 1 ].max))) * weight
+          score = 0.0
+          matched_postings[document_id].each do |field, term_specs|
+            length = lengths[document_id][field].to_i
+            average = averages.fetch(field, 1.0)
+            weight = field_weight(field)
+            denom_norm = 1.2 * (0.25 + 0.75 * length / [ average, 1 ].max)
+
+            term_specs.each do |term_id, spec|
+              tf = spec == :all ? tf_map[[ document_id, field, term_id ]] : spec.size
+              next if tf.nil? || tf.zero?
+
+              idf = idf_by_id.fetch(term_id)
+              score += idf * ((tf * 2.2) / (tf + denom_norm)) * weight
             end
           end
           [ document_id, score ]
