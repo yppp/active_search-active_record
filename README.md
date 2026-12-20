@@ -1,6 +1,6 @@
 # Active Search Active Record adapter
 
-`active_search-active_record` is an **alpha** adapter (`0.2.1`) for
+`active_search-active_record` is an **alpha** adapter (`0.2.2`) for
 [`rails-active_search`](https://github.com/basecamp/rails-active_search) that
 fills the gap between "no search" and "run a search server or maintain
 database-specific full-text extensions":

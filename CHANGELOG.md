@@ -2,7 +2,7 @@
 
 All notable changes to `active_search-active_record` are documented in this file.
 
-## Unreleased
+## 0.2.2 (alpha) - 2026-12-20
 
 ### Features
 
