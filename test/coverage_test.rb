@@ -339,8 +339,8 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_operator words.length, :<, characters.length
   end
 
-  test "write delete and flush raise the documented error when tables are missing" do
-    # Warm the schema observation cache so write/flush cannot rely on observe_index alone.
+  test "write delete flush and search raise the documented error when tables are missing" do
+    # Warm the schema observation cache so write/flush/search cannot rely on observe_index alone.
     @adapter.observed_schema(@index)
     ActiveRecord::Base.connection.drop_table :active_search_ar_documents
 
@@ -350,6 +350,7 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_kind_of ActiveRecord::StatementInvalid, write_error.cause
     assert_match(/active_search_ar_documents/, write_error.cause.message)
     assert_match(/rails generate active_search_active_record:install/, write_error.cause.message)
+    assert @adapter.missing_index?(write_error)
 
     delete_error = assert_raises(ActiveSearch::AdapterError) do
       @adapter.remove(@index, "1")
@@ -357,6 +358,7 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_kind_of ActiveRecord::StatementInvalid, delete_error.cause
     assert_match(/active_search_ar_documents/, delete_error.cause.message)
     assert_match(/rails generate active_search_active_record:install/, delete_error.cause.message)
+    assert @adapter.missing_index?(delete_error)
 
     flush_remove_error = assert_raises(ActiveSearch::AdapterError) do
       @adapter.flush_batch(@index, [ [ :remove, [ "1", nil ] ] ])
@@ -364,6 +366,7 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_kind_of ActiveRecord::StatementInvalid, flush_remove_error.cause
     assert_match(/active_search_ar_documents/, flush_remove_error.cause.message)
     assert_match(/rails generate active_search_active_record:install/, flush_remove_error.cause.message)
+    assert @adapter.missing_index?(flush_remove_error)
 
     doc = document(id: "2", data: { title: "Ruby" }, definition: @index.definition)
     flush_add_error = assert_raises(ActiveSearch::AdapterError) do
@@ -372,6 +375,15 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_kind_of ActiveRecord::StatementInvalid, flush_add_error.cause
     assert_match(/active_search_ar_documents/, flush_add_error.cause.message)
     assert_match(/rails generate active_search_active_record:install/, flush_add_error.cause.message)
+    assert @adapter.missing_index?(flush_add_error)
+
+    search_error = assert_raises(ActiveSearch::AdapterError) do
+      search("Ruby")
+    end
+    assert_kind_of ActiveRecord::StatementInvalid, search_error.cause
+    assert_match(/active_search_ar_documents/, search_error.cause.message)
+    assert_match(/rails generate active_search_active_record:install/, search_error.cause.message)
+    assert @adapter.missing_index?(search_error)
   ensure
     text_options = ActiveRecord::Base.connection.adapter_name.match?(/mysql/i) ? { limit: 16_777_215 } : {}
     ActiveRecord::Base.connection.create_table :active_search_ar_documents do |t|

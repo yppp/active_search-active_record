@@ -21,6 +21,7 @@ module ActiveSearchActiveRecord
       end
 
       def execute_query(index, raw_query, query_context, routing: nil)
+        ensure_tables_exist!
         resolved_terms = resolve_query_terms(raw_query)
         matched_ids = candidate_ids(raw_query, resolved_terms: resolved_terms)
         field_values = load_field_values(matched_ids, raw_query)
