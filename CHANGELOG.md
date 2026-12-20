@@ -2,6 +2,21 @@
 
 All notable changes to `active_search-active_record` are documented in this file.
 
+## Unreleased
+
+### Fixes
+
+- **Lock existing postings before computing `document_frequency` deltas under `REPEATABLE READ`**:
+  replaced the non-locking `Models::Posting.distinct` read in
+  `Adapter::Writing#replace_documents` and `remove_documents` with a locking read
+  (`locked_posting_term_pairs`, using `Models::Posting.order(:id).lock` and
+  `.uniq` without `DISTINCT` for PostgreSQL compatibility). On MySQL 8.0, a
+  concurrent writer whose `REPEATABLE READ` snapshot was already opened (for
+  example by ActiveRecord's `information_schema` queries after a cleared schema
+  cache, or by an earlier `SELECT` in a caller's transaction) previously missed
+  committed postings, deleted them without decrementing their old terms, and
+  double-incremented `document_frequency` on shared terms.
+
 ## 0.2.2 (alpha) - 2026-12-20
 
 ### Features
