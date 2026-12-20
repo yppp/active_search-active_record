@@ -277,7 +277,7 @@ module ActiveSearchActiveRecord
 
         values = field_values[document_id][condition.field.to_s]
         if condition.missing_only?
-          present = values&.any? || false
+          present = !(values.nil? || values.empty?)
           return condition.negated? ? present : !present
         end
 

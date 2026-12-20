@@ -148,6 +148,27 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal %w[1 2], by_multiple_scalar_write[:results].map { |row| row[:id] }.sort
   end
 
+  test "missing-value filter and reject treat boolean false as present" do
+    index_document("1", title: "True doc", featured: true)
+    index_document("2", title: "False doc", featured: false)
+    index_document("3", title: "Missing doc")
+
+    missing = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :featured, value: nil, include_missing: true)
+    ]))
+    assert_equal [ "3" ], missing[:results].map { |row| row[:id] }
+
+    not_missing = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :featured, value: nil, include_missing: true, negated: true)
+    ]))
+    assert_equal %w[1 2], not_missing[:results].map { |row| row[:id] }.sort
+
+    true_or_missing = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :featured, value: [ true, nil ], include_missing: true)
+    ]))
+    assert_equal %w[1 3], true_or_missing[:results].map { |row| row[:id] }.sort
+  end
+
   test "filters support equality IN ranges missing and reject" do
     index_document("1", title: "Ruby", account_id: 2, status: "published")
     index_document("2", title: "Ruby", account_id: 5, status: "draft")
