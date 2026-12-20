@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby: [ "3.3", "3.4", "4.0" ]
+        ruby: [ "3.2", "3.3", "3.4", "4.0" ]
     env:
       ASAR_TEST_DB: sqlite3
     steps:
@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby: [ "3.3", "3.4", "4.0" ]
+        ruby: [ "3.2", "3.3", "3.4", "4.0" ]
     services:
       postgres:
         image: postgres:16
@@ -87,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby: [ "3.3", "3.4", "4.0" ]
+        ruby: [ "3.2", "3.3", "3.4", "4.0" ]
     services:
       mysql:
         image: mysql:8.0
