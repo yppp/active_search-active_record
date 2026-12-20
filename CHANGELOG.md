@@ -2,6 +2,48 @@
 
 All notable changes to `active_search-active_record` are documented in this file.
 
+## Unreleased
+
+### Schema and upgrade path
+
+- **Replaced unused typed `field_values` indexes**: replaced the six
+  `[field, <type>_value, document_row_id]` indexes on
+  `active_search_ar_field_values` with a single `[document_row_id, field]`
+  index matching actual write/delete and Ruby-side filter lookups.
+- **Incremental per-index BM25 statistics**: added
+  `active_search_ar_index_stats` (maintained inside the write transaction with
+  stub-row locking and exact replace/remove deltas) to replace the `O(N)`
+  `field_lengths_json` full-table scan and per-adapter in-memory cache,
+  eliminating cross-process staleness.
+- **MySQL `MEDIUMTEXT` columns**: set `limit: 16_777_215` conditionally on
+  MySQL for `fields_json`, `field_lengths_json`, and `positions_json` to avoid
+  64 KB strict-mode truncation errors.
+- **Schema upgrade migration**: extended `active_search_active_record:upgrade`
+  with `UpgradeActiveSearchActiveRecordSchema` to idempotently swap
+  `field_values` indexes, create and backfill `active_search_ar_index_stats`,
+  and widen MySQL `TEXT` columns to `MEDIUMTEXT` (refusing irreversible `down`
+  when any row exceeds 65,535 bytes).
+
+### Architecture and cleanup
+
+- **Connection routing**: routed all connection, table-existence, and
+  `sanitize_sql_like` calls through `Models::Base` and derived table names
+  from the model classes; documented `Models::Base.connects_to` /
+  `establish_connection` and `table_name` overrides in `README.md`.
+- **Adapter refactor**: split `adapter.rb` into `Adapter::Writing`,
+  `Adapter::QueryBuilding`, `Adapter::Scoring`, and `Adapter::Highlighting`,
+  and unified term/posting resolution across candidate lookup, BM25 scoring,
+  and highlighting via `resolve_query_terms` / `fetch_postings`.
+- **Dead code and duplication removal**: removed unreachable `score_for`,
+  `QueryPlan#query`, `Models::FieldValue#typed_value`, unused associations
+  (keeping `Posting.belongs_to :term`), unused `Token#kind`/`#length` and
+  `Clause#source`, ignored `fields` argument in `field_weight`, and duplicate
+  hit projection / type casting handled by upstream `Base#search` and
+  `ActiveSearch::Results`; reused deserialized fields during highlighting.
+- **Docs and tests**: fixed integer assertion in `test/adapter_test.rb`,
+  removed stale `recompute_all_frequencies` reference, and synced `0.1.0`
+  benchmark figures with `README.md`.
+
 ## 0.1.0 (alpha) - 2026-12-19
 
 Initial alpha release of `active_search-active_record`, an adapter for
@@ -70,13 +112,15 @@ tests on Ruby 4.0.10 and Rails/Active Record 8.1.4.1:
 - **Performance ceiling**: BM25 scoring and phrase/highlight processing run in
   Ruby and scale with the candidate set. In the 10,000-document synthetic
   SQLite benchmark (`DOCUMENT_COUNT=10000 QUERY_RUNS=20`, Ruby 4.0.10, Rails
-  8.1.4.1, SQLite 3.54.1), indexing ran at 308.4 docs/sec (32.431 s),
-  English term (`english_term_0042`, 524 matches) p50 was 25.392 ms, distinct
-  Japanese term (`山県`, 593 matches) p50 was 28.362 ms, 4-char Japanese
-  compound (`全文検索`, 1,966 matches) p50 was 106.825 ms, high-frequency term
-  (`検索`, 3,216 matches) p50 was 136.751 ms, phrase (`"english_term_0042
-  english_term_0043"`, 0 matches) p50 was 26.630 ms, and filter-only (4,990
-  matches) p50 was 220.737 ms. Benchmarks have only been measured on SQLite.
+  8.1.4.1, SQLite 3.54.1), batch indexing (`flush_batch`) ran at 344.8 docs/sec
+  (29.001 s), English term (`english_term_0042`, 524 matches) p50 was
+  28.476 ms, distinct Japanese term (`山県`, 593 matches) p50 was 31.601 ms,
+  4-char Japanese compound (`全文検索`, 1,966 matches) p50 was 118.178 ms,
+  high-frequency term (`検索`, 3,216 matches) p50 was 164.791 ms, phrase
+  (`"english_term_0042 english_term_0043"`, 0 matches) p50 was 3.708 ms,
+  text + filter (`english_term_0042`, `account_id: 1..50`, 252 matches) p50 was
+  25.942 ms, and filter-only (4,990 matches) p50 was 261.947 ms. Benchmarks
+  have only been measured on SQLite.
 - **Filter-only queries** scan document and EAV field-value rows rather than
   compiling all predicates into a single SQL query.
 - **Missing search features**: no stemming, synonyms, typo tolerance, fuzzy
@@ -89,11 +133,14 @@ tests on Ruby 4.0.10 and Rails/Active Record 8.1.4.1:
   5000 ms). Busy retries use a bounded 2.0 s monotonic budget (10 ms initial
   backoff, doubling up to 250 ms); generic `StatementTimeout` errors are not
   retried.
-- **MySQL `REPEATABLE-READ`**: `recompute_all_frequencies` uses a plain
-  `SELECT DISTINCT`, so a writer inside an outer transaction with an earlier
-  snapshot can temporarily write a stale `document_frequency` until a later
-  write runs from a fresh snapshot. Existing pre-`utf8mb4_bin` installs must
-  run `active_search_active_record:upgrade` and reindex if collisions occurred.
+- **MySQL `REPEATABLE-READ`**: `document_frequency` updates use incremental
+  atomic SQL deltas (`document_frequency + delta` / `- delta`) sorted by
+  `term_id`, and `term_ids_for` re-reads missing terms with a locking read.
+  Calling the adapter inside an outer transaction that already established a
+  snapshot can still observe stale posting rows when computing old-term deltas
+  for a document modified elsewhere before the lock. Existing
+  pre-`utf8mb4_bin` installs must run `active_search_active_record:upgrade`
+  and reindex if collisions occurred.
 - **PostgreSQL outer-transaction deadlock**: a real `PG::TRDeadlockDetected`
   inside a caller's outer transaction aborts the whole transaction block rather
   than only the adapter's savepoint; retries recover cleanly at top-level

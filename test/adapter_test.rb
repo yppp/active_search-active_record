@@ -168,7 +168,7 @@ class AdapterTest < ActiveSearchActiveRecordTest
     response = search("Ruby", sort: [ { account_id: :asc } ], limit: 2, offset: 1)
     assert_equal 5, response[:total]
     assert_equal 2, response[:results].length
-    assert_equal 0.0, search("Ruby", limit: 0)[:results].length
+    assert_equal 0, search("Ruby", limit: 0)[:results].length
     assert_equal 5, search("Ruby", limit: 0)[:total]
   end
 
