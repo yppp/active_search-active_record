@@ -29,8 +29,17 @@ module ActiveSearchActiveRecord
 
       remaining.split(/\s+/).reject(&:empty?).each do |raw|
         if raw.end_with?("*")
-          term = raw.delete_suffix("*").unicode_normalize(:nfkc).downcase
-          clauses << Clause.new(terms: [ term ], prefix: true, phrase: false) unless term.empty?
+          stripped = raw.sub(/\*+\z/, "")
+          units = ActiveSearchActiveRecord::Tokenizer.query_units(stripped)
+          next if units.empty?
+
+          normalized = stripped.unicode_normalize(:nfkc).downcase
+          ends_with_token = normalized.match?(/(?:#{Tokenizer::CJK}|#{Tokenizer::NON_CJK_WORD_CHAR})\z/)
+          clauses << Clause.new(
+            terms: units.map { |unit| unit[:terms].first },
+            prefix: ends_with_token,
+            phrase: false
+          )
         else
           units = ActiveSearchActiveRecord::Tokenizer.query_units(raw)
           next if units.empty?

@@ -84,6 +84,33 @@ class TokenizerTest < ActiveSearchActiveRecordTest
     assert prefix.first.prefix
     assert_equal [ "rub" ], prefix.first.terms
 
+    repeated_star = parser.parse("foo**")
+    assert_equal 1, repeated_star.length
+    assert repeated_star.first.prefix
+    assert_equal [ "foo" ], repeated_star.first.terms
+
+    leading_symbol = parser.parse("(prog*")
+    assert_equal 1, leading_symbol.length
+    assert leading_symbol.first.prefix
+    assert_equal [ "prog" ], leading_symbol.first.terms
+
+    trailing_symbol = parser.parse("prog)*")
+    assert_equal 1, trailing_symbol.length
+    refute trailing_symbol.first.prefix
+    assert_equal [ "prog" ], trailing_symbol.first.terms
+
+    split_prefix = parser.parse("ruby/prog*")
+    assert_equal 1, split_prefix.length
+    assert split_prefix.first.prefix
+    assert_equal %w[ruby prog], split_prefix.first.terms
+
+    cjk_prefix = parser.parse("全文検索*")
+    assert_equal 1, cjk_prefix.length
+    assert cjk_prefix.first.prefix
+    assert_equal %w[全文 文検 検索], cjk_prefix.first.terms
+
+    assert_empty parser.parse("***")
+
     repeated = ('"alpha beta" ' * 2_000)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     parsed = parser.parse(repeated)

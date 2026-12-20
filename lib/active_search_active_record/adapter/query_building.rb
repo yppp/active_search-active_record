@@ -45,7 +45,7 @@ module ActiveSearchActiveRecord
       end
 
       def resolve_query_terms(plan)
-        exact_terms = plan.clauses.reject(&:prefix).flat_map(&:terms).uniq
+        exact_terms = plan.clauses.flat_map { |clause| clause.prefix ? clause.terms[0...-1] : clause.terms }.uniq
         exact_by_term = {}
         if exact_terms.any?
           pluck_in_chunks(
@@ -55,7 +55,7 @@ module ActiveSearchActiveRecord
         end
 
         prefix_by_term = {}
-        prefixes = plan.clauses.select(&:prefix).flat_map(&:terms).uniq
+        prefixes = plan.clauses.select(&:prefix).filter_map { |clause| clause.terms.last }.uniq
         if prefixes.any?
           like_sql = prefix_like_sql
           prefixes.each_slice(query_chunk_size) do |prefix_slice|
@@ -116,22 +116,38 @@ module ActiveSearchActiveRecord
         resolved_terms ||= resolve_query_terms(plan)
         fields = plan.fields.map(&:to_s)
         if clause.prefix
-          term_ids = resolved_terms[:prefix].fetch(clause.terms.first, []).map(&:first)
+          return Set.new if clause.terms.empty?
+
+          prefix_term = clause.terms.last
+          term_ids = resolved_terms[:prefix].fetch(prefix_term, []).map(&:first)
           return Set.new if term_ids.empty?
 
-          return pluck_in_chunks(
+          prefix_docs = pluck_in_chunks(
             Models::Posting.distinct.where(field: fields),
             :term_id, term_ids, :document_row_id
           ).to_set
+
+          exact_terms = clause.terms[0...-1].uniq
+          return prefix_docs if exact_terms.empty?
+
+          return prefix_docs & documents_for_exact_terms(exact_terms, fields, resolved_terms)
         end
 
         required_terms = clause.terms.uniq
         return Set.new if required_terms.empty?
 
+        document_ids = documents_for_exact_terms(required_terms, fields, resolved_terms)
+        return document_ids unless clause.phrase
+
+        term_ids = required_terms.filter_map { |term| resolved_terms[:exact][term]&.first }
+        filter_phrase_matches(document_ids, term_ids, plan, clause)
+      end
+
+      def documents_for_exact_terms(required_terms, fields, resolved_terms)
         term_ids = required_terms.filter_map { |term| resolved_terms[:exact][term]&.first }
         return Set.new if term_ids.length < required_terms.length
 
-        document_ids = if required_terms.length == 1
+        if required_terms.length == 1
           pluck_in_chunks(
             Models::Posting.distinct.where(field: fields),
             :term_id, term_ids, :document_row_id
@@ -153,9 +169,6 @@ module ActiveSearchActiveRecord
             set << doc_id if count == required_terms.length
           end
         end
-        return document_ids unless clause.phrase
-
-        filter_phrase_matches(document_ids, term_ids, plan, clause)
       end
 
       def filter_phrase_matches(document_ids, term_ids, plan, clause)

@@ -406,17 +406,34 @@ class AdapterTest < ActiveSearchActiveRecordTest
   end
 
   test "prefix queries escape LIKE wildcards and normalize NFKC" do
-    index_document("1", title: "Ruby Programming", content: "Guide")
-    index_document("2", title: "Python Guide", content: "Docs")
+    index_document("1", title: "Ruby Programming", content: "foo_bar")
+    index_document("2", title: "Python Guide", content: "fooxbar")
 
     assert_equal 0, search("%*")[:total]
     assert_equal 0, search("_*")[:total]
     assert_equal 0, search("\\*")[:total]
+    assert_equal [ "1" ], search("foo_bar*")[:results].map { |row| row[:id] }
+    assert_equal [ "1" ], search("foo_b*")[:results].map { |row| row[:id] }
+    assert_equal [], search("foo_*")[:results].map { |row| row[:id] }
     assert_equal [ "1" ], search("ＲＵＢ*")[:results].map { |row| row[:id] }
 
     # Ensure highlighting also escapes LIKE wildcards in prefix terms.
     hl = search("%*", highlight_opts: ActiveSearch::Highlighting::Options.new(true))
     assert_equal 0, hl[:total]
+  end
+
+  test "prefix queries handle repeated trailing stars, symbols, and multi-character CJK" do
+    index_document("1", title: "ruby/programming", content: "全文検索エンジン")
+    index_document("2", title: "ruby", content: "全文と検索")
+    index_document("3", title: "python", content: "全文")
+    index_document("4", title: "programming", content: "guide")
+
+    assert_equal %w[1 4], search("prog**")[:results].map { |row| row[:id] }.sort
+    assert_equal %w[1 4], search("(prog*")[:results].map { |row| row[:id] }.sort
+    assert_equal [ "1" ], search("ruby/prog*")[:results].map { |row| row[:id] }
+    assert_equal %w[1 3], search("ruby/prog* python", operator: :or)[:results].map { |row| row[:id] }.sort
+    assert_equal [ "1" ], search("全文検索*")[:results].map { |row| row[:id] }
+    assert_equal %w[1 2 3], search("全*")[:results].map { |row| row[:id] }.sort
   end
 
   test "snippet true truncates long English and CJK fields using default size" do
