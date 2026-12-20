@@ -39,8 +39,52 @@ module ActiveSearchActiveRecord
             end
           end
 
-          remove_documents(index_name, removed_ids.to_a)
-          replace_documents(index_name, final_documents.values)
+          removed_list = removed_ids.to_a.sort
+          final_docs = final_documents.values
+
+          if removed_list.empty?
+            replace_documents(index_name, final_docs)
+          elsif final_docs.empty?
+            remove_documents(index_name, removed_list)
+          else
+            now = Time.current
+            entries = prepare_replace_entries(index_name, final_docs, now: now)
+            payloads = entries.map(&:first)
+            final_doc_ids = payloads.map { |payload| payload[:document_id] }.uniq
+            insert_document_stubs(payloads, now: now)
+
+            all_locked_rows = lock_document_rows(index_name, removed_list + final_doc_ids)
+            removed_set = removed_list.to_set
+            final_set = final_doc_ids.to_set
+            remove_rows = all_locked_rows.select { |_id, doc_id, _len| removed_set.include?(doc_id) }
+            replace_rows = all_locked_rows.select { |_id, doc_id, _len| final_set.include?(doc_id) }
+
+            term_deltas = Hash.new(0)
+            stat_doc_deltas = Hash.new(0)
+            stat_length_deltas = Hash.new(0)
+
+            remove_documents(
+              index_name, removed_list,
+              locked_rows: remove_rows,
+              term_deltas: term_deltas,
+              stat_doc_deltas: stat_doc_deltas,
+              stat_length_deltas: stat_length_deltas,
+              apply_deltas: false
+            )
+            replace_documents(
+              index_name, final_docs,
+              prepared_entries: entries,
+              locked_rows: replace_rows,
+              term_deltas: term_deltas,
+              stat_doc_deltas: stat_doc_deltas,
+              stat_length_deltas: stat_length_deltas,
+              apply_deltas: false
+            )
+
+            term_deltas.delete_if { |_term_id, delta| delta.zero? }
+            apply_term_id_deltas(term_deltas)
+            apply_stat_deltas(index_name, stat_doc_deltas, stat_length_deltas)
+          end
         end
       end
 
@@ -80,30 +124,59 @@ module ActiveSearchActiveRecord
           error.cause&.class&.name == "SQLite3::BusyException"
       end
 
-      def replace_documents(index_name, documents)
-        return if documents.empty?
-
-        now = Time.current
-        entries = documents.map do |document|
+      def prepare_replace_entries(index_name, documents, now: Time.current)
+        documents.map do |document|
           lengths = field_lengths(document)
           payload = document_payload(index_name, document, lengths: lengths, now: now)
           [ payload, lengths ]
         end.sort_by { |payload, _lengths| [ payload[:index_name], payload[:document_id] ] }
+      end
+
+      def lock_document_rows(index_name, document_ids)
+        ids = document_ids.map(&:to_s).uniq.sort
+        return [] if ids.empty?
+
+        if ids.length <= query_chunk_size
+          Models::Document.where(index_name: index_name, document_id: ids)
+            .order(:id).lock
+            .pluck(:id, :document_id, :field_lengths_json)
+        else
+          # Across multiple chunks, resolve primary keys first and lock in global id order
+          # so chunk boundaries cannot invert row-lock order when document_id != id order.
+          row_ids = pluck_in_chunks(
+            Models::Document.where(index_name: index_name),
+            :document_id, ids, :id
+          ).uniq.sort
+          return [] if row_ids.empty?
+
+          pluck_in_chunks(
+            Models::Document.where(index_name: index_name).order(:id).lock,
+            :id, row_ids, :id, :document_id, :field_lengths_json
+          )
+        end
+      end
+
+      def replace_documents(index_name, documents, prepared_entries: nil, locked_rows: nil,
+        term_deltas: nil, stat_doc_deltas: nil, stat_length_deltas: nil, apply_deltas: true)
+        return if documents.empty?
+
+        now = Time.current
+        entries = prepared_entries || prepare_replace_entries(index_name, documents, now: now)
 
         payloads = entries.map(&:first)
         new_lengths_by_id = entries.to_h { |payload, lengths| [ payload[:document_id], lengths ] }
-        doc_ids = payloads.map { |payload| payload[:document_id] }
+        doc_ids = payloads.map { |payload| payload[:document_id] }.uniq
 
-        # Insert stubs for new document_ids with field_lengths_json: nil so existing rows
-        # stay untouched and we can lock every target row before reading prior stats.
-        insert_document_stubs(payloads, now: now)
-        locked_rows = pluck_in_chunks(
-          Models::Document.where(index_name: index_name).order(:id).lock,
-          :document_id, doc_ids, :id, :document_id, :field_lengths_json
-        )
+        if locked_rows.nil?
+          # Insert stubs for new document_ids with field_lengths_json: nil so existing rows
+          # stay untouched and we can lock every target row before reading prior stats.
+          insert_document_stubs(payloads, now: now)
+          locked_rows = lock_document_rows(index_name, doc_ids)
+        end
+
         row_ids = {}
-        stat_doc_deltas = Hash.new(0)
-        stat_length_deltas = Hash.new(0)
+        stat_doc_deltas ||= Hash.new(0)
+        stat_length_deltas ||= Hash.new(0)
         locked_rows.each do |id, document_id, old_lengths_json|
           row_ids[document_id] = id
           if old_lengths_json.nil?
@@ -116,11 +189,17 @@ module ActiveSearchActiveRecord
             end
           end
         end
+
+        if row_ids.length < doc_ids.length
+          raise ActiveRecord::Deadlocked,
+            "Document row was deleted concurrently before lock could be acquired"
+        end
+
         locked_ids = row_ids.values
 
         upsert_documents(payloads)
 
-        deltas = Hash.new(0)
+        deltas = term_deltas || Hash.new(0)
         old_pairs = pluck_in_chunks(Models::Posting.distinct, :document_row_id, locked_ids, :term_id, :document_row_id)
         old_pairs.each { |term_id, _document_row_id| deltas[term_id] -= 1 }
 
@@ -172,24 +251,24 @@ module ActiveSearchActiveRecord
         insert_rows(Models::FieldValue, field_value_rows)
 
         new_doc_terms.each { |term_text, _row_id| deltas[term_ids.fetch(term_text)] += 1 }
+        return unless apply_deltas
+
         deltas.delete_if { |_term_id, delta| delta.zero? }
         apply_term_id_deltas(deltas)
         apply_stat_deltas(index_name, stat_doc_deltas, stat_length_deltas)
       end
 
-      def remove_documents(index_name, document_ids)
+      def remove_documents(index_name, document_ids, locked_rows: nil,
+        term_deltas: nil, stat_doc_deltas: nil, stat_length_deltas: nil, apply_deltas: true)
         ids = document_ids.map(&:to_s).uniq.sort
         return if ids.empty?
 
-        rows = pluck_in_chunks(
-          Models::Document.where(index_name: index_name).order(:id).lock,
-          :document_id, ids, :id, :document_id, :field_lengths_json
-        )
+        rows = locked_rows.nil? ? lock_document_rows(index_name, ids) : locked_rows
         return if rows.empty?
 
         row_ids = rows.map(&:first)
-        stat_doc_deltas = Hash.new(0)
-        stat_length_deltas = Hash.new(0)
+        stat_doc_deltas ||= Hash.new(0)
+        stat_length_deltas ||= Hash.new(0)
         rows.each do |_id, _document_id, old_lengths_json|
           next if old_lengths_json.nil?
 
@@ -201,13 +280,15 @@ module ActiveSearchActiveRecord
           end
         end
 
-        deltas = Hash.new(0)
+        deltas = term_deltas || Hash.new(0)
         old_pairs = pluck_in_chunks(Models::Posting.distinct, :document_row_id, row_ids, :term_id, :document_row_id)
         old_pairs.each { |term_id, _document_row_id| deltas[term_id] -= 1 }
 
         delete_in_chunks(Models::Posting, :document_row_id, row_ids)
         delete_in_chunks(Models::FieldValue, :document_row_id, row_ids)
         delete_in_chunks(Models::Document, :id, row_ids)
+
+        return unless apply_deltas
 
         deltas.delete_if { |_term_id, delta| delta.zero? }
         apply_term_id_deltas(deltas)
