@@ -113,6 +113,24 @@ All notable changes to `active_search-active_record` are documented in this file
   `effective_count = [ count, document_frequency ].max` in
   `Adapter::Scoring#score_documents` so concurrent deletes or drifted stats
   cannot produce negative IDF scores or invert term-frequency rankings.
+- **Standalone combining marks and IVS/SVS variation selectors**: split
+  `Tokenizer::NON_CJK_WORD_CHAR` into `NON_CJK_BASE_CHAR` followed by optional
+  non-variation-selector `NON_CJK_MARK` (`\p{M}`) so standalone combining marks
+  and variation selectors (e.g. `\u0301`, `\uFE0F`, `\u{E0100}`, `★\uFE0F`)
+  produce no tokens while NFD text (`cafe\u0301`, `x\u0301`, `हिन्दी`) and
+  `a\u20E3` stay intact; stripped variation selectors inside non-emoji CJK
+  runs (preserving bigrams and `field_length` for IVS/SVS text like
+  `葛\u{E0100}飾`) with offset mapping in `Adapter::Highlighting#mark_matches`
+  and aligned trailing-token prefix detection in `QueryParser#parse`. Emoji
+  clusters continue to preserve their variation selectors verbatim.
+- **Hangul compatibility/halfwidth jamo NFKC composition in highlighting**:
+  updated `Adapter::Highlighting#normalize_with_offsets` to compose Hangul
+  `L + V` and `LV + T` pairs across grapheme clusters after per-cluster NFKC
+  normalization (and match combining marks / halfwidth dakuten on normalized
+  cluster output), fixing missing highlights and phrase position drift for
+  compatibility, halfwidth, and circled Hangul jamo (e.g. `\u1100\u314F ruby`,
+  `\u3131\u314F\u3133`, `\u1100\uFFC2`, `\uAC00\uFFA3`, `\u3260\u314F`) without
+  swallowing non-composable trailing jamo.
 
 ## 0.2.1 (alpha) - 2026-12-20
 
