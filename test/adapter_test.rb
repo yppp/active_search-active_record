@@ -231,6 +231,60 @@ class AdapterTest < ActiveSearchActiveRecordTest
     ]))[:total]
   end
 
+  test "empty collections on multiple fields are treated as present rather than missing" do
+    index_document("1", title: "Populated", tag_ids: [ 1, 50 ], labels: [ "urgent" ])
+    index_document("2", title: "Empty", tag_ids: [], labels: [])
+    index_document("3", title: "Missing")
+
+    missing_tags = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :tag_ids, value: nil, include_missing: true)
+    ]))
+    assert_equal [ "3" ], missing_tags[:results].map { |row| row[:id] }
+
+    present_tags = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :tag_ids, value: nil, include_missing: true, negated: true)
+    ]))
+    assert_equal %w[1 2], present_tags[:results].map { |row| row[:id] }.sort
+
+    fifty_or_missing = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :tag_ids, value: [ 50, nil ], include_missing: true)
+    ]))
+    assert_equal %w[1 3], fifty_or_missing[:results].map { |row| row[:id] }.sort
+
+    eq_fifty = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :tag_ids, value: 50)
+    ]))
+    assert_equal [ "1" ], eq_fifty[:results].map { |row| row[:id] }
+
+    range_match = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :tag_ids, value: 40..60)
+    ]))
+    assert_equal [ "1" ], range_match[:results].map { |row| row[:id] }
+
+    missing_labels = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :labels, value: nil, include_missing: true)
+    ]))
+    assert_equal [ "3" ], missing_labels[:results].map { |row| row[:id] }
+
+    present_labels = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :labels, value: nil, include_missing: true, negated: true)
+    ]))
+    assert_equal %w[1 2], present_labels[:results].map { |row| row[:id] }.sort
+
+    empty_doc = search(nil)[:results].find { |row| row[:id] == "2" }
+    assert empty_doc[:fields].key?(:tag_ids)
+    assert_equal [], empty_doc[:fields][:tag_ids]
+    assert empty_doc[:fields].key?(:labels)
+    assert_equal [], empty_doc[:fields][:labels]
+
+    # Replacing empty collection with absent clears the presence marker.
+    index_document("2", title: "Now missing")
+    missing_after_replace = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :tag_ids, value: nil, include_missing: true)
+    ]))
+    assert_equal %w[2 3], missing_after_replace[:results].map { |row| row[:id] }.sort
+  end
+
   test "filter any groups alternatives" do
     index_document("1", title: "Ruby", account_id: 2, status: "draft")
     index_document("2", title: "Ruby", account_id: 5, status: "published")

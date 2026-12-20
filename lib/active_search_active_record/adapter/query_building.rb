@@ -221,6 +221,10 @@ module ActiveSearchActiveRecord
         rows.each do |row|
           document_id, field, value_type, string_value, integer_value, float_value,
             boolean_value, date_value, datetime_value = row
+          if value_type == EMPTY_COLLECTION_VALUE_TYPE
+            values[document_id][field] ||= []
+            next
+          end
           value = case value_type
           when "string" then string_value
           when "integer" then integer_value
@@ -280,7 +284,7 @@ module ActiveSearchActiveRecord
 
         values = field_values[document_id][condition.field.to_s]
         if condition.missing_only?
-          present = !(values.nil? || values.empty?)
+          present = !values.nil?
           return condition.negated? ? present : !present
         end
 
@@ -290,7 +294,7 @@ module ActiveSearchActiveRecord
           expected = Array.wrap(condition.value)
           values&.any? { |value| expected.any? { |candidate| value == candidate } } || false
         end
-        matched = true if condition.include_missing? && (values.nil? || values.empty?)
+        matched = true if condition.include_missing? && values.nil?
 
         condition.negated? ? !matched : matched
       end

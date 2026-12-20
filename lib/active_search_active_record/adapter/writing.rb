@@ -361,6 +361,20 @@ module ActiveSearchActiveRecord
           next if value.nil?
 
           field_values = field.multiple? ? Array.wrap(value) : [ value ]
+          if field.multiple? && field_values.empty?
+            values << {
+              document_row_id: row_id,
+              field: field.name.to_s,
+              value_type: EMPTY_COLLECTION_VALUE_TYPE,
+              string_value: nil,
+              integer_value: nil,
+              float_value: nil,
+              boolean_value: nil,
+              date_value: nil,
+              datetime_value: nil
+            }
+            next
+          end
           field_values.each do |element|
             values << {
               document_row_id: row_id,

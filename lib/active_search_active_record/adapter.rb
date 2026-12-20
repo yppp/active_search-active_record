@@ -33,6 +33,7 @@ module ActiveSearchActiveRecord
       active_search_ar_index_stats
     ].freeze
     DOCUMENT_COUNT_FIELD = ""
+    EMPTY_COLLECTION_VALUE_TYPE = "empty"
 
     INSERT_CHUNK_SIZE = 500
     QUERY_CHUNK_SIZE = 400
