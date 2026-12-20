@@ -1,6 +1,6 @@
 # Active Search Active Record adapter
 
-`active_search-active_record` is an **alpha** adapter (`0.1.0`) for
+`active_search-active_record` is an **alpha** adapter (`0.2.0`) for
 [`rails-active_search`](https://github.com/basecamp/rails-active_search) that
 fills the gap between "no search" and "run a search server or maintain
 database-specific full-text extensions":
@@ -13,7 +13,7 @@ database-specific full-text extensions":
   (and single-character CJK queries) work out of the box without extra
   tokenizers or extensions.
 - **One portable schema across SQLite, PostgreSQL, and MySQL**: the inverted
-  index lives in four ordinary Active Record tables, so queries behave the same
+  index lives in five ordinary Active Record tables, so queries behave the same
   across all three databases and direct adapter writes participate in the
   caller's Active Record transaction.
 
@@ -28,7 +28,7 @@ Add `rails-active_search` and `active_search-active_record` to your `Gemfile`:
 
 ```ruby
 gem "rails-active_search", ">= 0.1.0", "< 1.0"
-gem "active_search-active_record", "~> 0.1.0"
+gem "active_search-active_record", "~> 0.2.0"
 ```
 
 Run `bundle install`, then generate and run the migration:
@@ -43,6 +43,34 @@ On MySQL, fresh installs created by the install generator automatically set
 accented variants such as `か`/`が` and `café`/`cafe` do not collide in the
 unique term index) and `limit: 16_777_215` (`MEDIUMTEXT`) on `fields_json`,
 `field_lengths_json`, and `positions_json`.
+
+### Upgrading from 0.1.0
+
+Update your `Gemfile` to `gem "active_search-active_record", "~> 0.2.0"`, run
+`bundle update active_search-active_record`, then generate and run the upgrade
+migrations:
+
+```sh
+bin/rails generate active_search_active_record:upgrade
+bin/rails db:migrate
+```
+
+The upgrade generator emits two idempotent migrations:
+
+- `UpgradeActiveSearchActiveRecordSchema` replaces the six typed
+  `active_search_ar_field_values` indexes with `[document_row_id, field]`,
+  creates and backfills `active_search_ar_index_stats` from existing
+  `active_search_ar_documents` rows, and on MySQL widens `fields_json`,
+  `field_lengths_json`, and `positions_json` from `TEXT` to `MEDIUMTEXT`
+  (preserving `LONGTEXT` if already wider). Rolling back reverses the index
+  and table changes and refuses to shrink MySQL `MEDIUMTEXT` columns back to
+  `TEXT` if any row exceeds 65,535 bytes.
+- `UseUtf8mb4BinCollationForActiveSearchArTerms` converts MySQL
+  `active_search_ar_terms.term` to `utf8mb4_bin` if not already set (no-op on
+  SQLite and PostgreSQL; irreversible on `down`).
+
+No reindex is required for the schema changes (reindex only if fixing prior
+MySQL collation collisions).
 
 ## Configuration
 
@@ -115,7 +143,7 @@ makes the document searchable.
 
 ## How it works
 
-The install generator creates four ordinary tables:
+The install generator creates five ordinary tables:
 
 - `active_search_ar_documents` stores the external document id, serialized hit
   fields, and per-field lengths.
@@ -123,6 +151,8 @@ The install generator creates four ordinary tables:
 - `active_search_ar_postings` stores term, field, frequency, and positions.
 - `active_search_ar_field_values` stores typed filter and sort values in an
   entity-attribute-value layout.
+- `active_search_ar_index_stats` stores incremental per-index document counts
+  and per-field length sums/counts for BM25 scoring.
 
 Text is normalized with Unicode NFKC and downcased. Latin/digit runs become
 word tokens; `.`, `_`, and `-` remain inside a run only when they occur between
@@ -132,9 +162,10 @@ query requires all of its bigrams. Field length counts Latin words plus CJK
 characters, not emitted bigrams.
 
 Text queries find candidates through the postings table and compute BM25
-relevance in Ruby, including per-field length normalization and optional
-`field_weights`. Scores are ordered from highest to lowest; ties use the
-document row id. Filter-only queries scan the index's documents and inspect
+relevance in Ruby using incremental per-index statistics from
+`active_search_ar_index_stats`, including per-field length normalization and
+optional `field_weights`. Scores are ordered from highest to lowest; ties use
+the document row id. Filter-only queries scan the index's documents and inspect
 their field values.
 
 ## Query syntax
@@ -212,7 +243,7 @@ query.
 Separate **single-document write** measurement against an existing 10,000-doc
 SQLite index (5 runs each, median reported):
 
-| Operation | 0.1.0 (full recompute) | Current (incremental deltas + indexed `field_values`) |
+| Operation | Pre-0.1.0 (full recompute) | 0.2.0 (incremental deltas + indexed `field_values`) |
 | --- | ---: | ---: |
 | Single `add` | 1,007.4 ms | 7.46 ms |
 | Single `replace` | 999.0 ms | 6.04 ms |
@@ -221,7 +252,7 @@ SQLite index (5 runs each, median reported):
 Write → search cycle on the same 10,000-doc SQLite index (`add` a new document
 then immediately search `english_term_0042`; 5 runs each, median reported):
 
-| Phase | Pre-stats (`field_lengths_json` scan) | Current (`active_search_ar_index_stats`) |
+| Phase | Pre-stats (`field_lengths_json` scan) | 0.2.0 (`active_search_ar_index_stats`) |
 | --- | ---: | ---: |
 | Write (`add`) | 5.981 ms | 7.347 ms |
 | First search after write | 60.563 ms | 26.996 ms |
@@ -294,8 +325,11 @@ with a native full-text engine.
   `collation: "utf8mb4_bin"` on `active_search_ar_terms.term`. If your table was
   created with a case/accent-insensitive collation (such as
   `utf8mb4_0900_ai_ci`), run `bin/rails generate
-  active_search_active_record:upgrade` and migrate (idempotent, irreversible on
-  `down`, no-op on SQLite/PostgreSQL).
+  active_search_active_record:upgrade` and migrate. The generated
+  `UseUtf8mb4BinCollationForActiveSearchArTerms` migration is idempotent,
+  irreversible on `down`, and a no-op on SQLite/PostgreSQL (the companion
+  `UpgradeActiveSearchActiveRecordSchema` migration runs on all three
+  databases).
 - On MySQL under `REPEATABLE-READ`, `term_ids_for` re-reads missing terms with
   a locking read so concurrent term inserts resolve without `KeyError`, and
   `document_frequency` updates use incremental atomic SQL deltas

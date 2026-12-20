@@ -2,7 +2,11 @@
 
 All notable changes to `active_search-active_record` are documented in this file.
 
-## Unreleased
+## 0.2.0 (alpha) - 2026-12-20
+
+Alpha release updating the schema for smaller indexes, incremental cross-process
+BM25 statistics, and MySQL `MEDIUMTEXT` storage, along with an adapter module
+refactor and an idempotent upgrade generator for `0.1.0` installs.
 
 ### Schema and upgrade path
 
@@ -14,15 +18,19 @@ All notable changes to `active_search-active_record` are documented in this file
   `active_search_ar_index_stats` (maintained inside the write transaction with
   stub-row locking and exact replace/remove deltas) to replace the `O(N)`
   `field_lengths_json` full-table scan and per-adapter in-memory cache,
-  eliminating cross-process staleness.
+  eliminating cross-process staleness and the scoring `COUNT(*)` query on
+  documents.
 - **MySQL `MEDIUMTEXT` columns**: set `limit: 16_777_215` conditionally on
   MySQL for `fields_json`, `field_lengths_json`, and `positions_json` to avoid
-  64 KB strict-mode truncation errors.
-- **Schema upgrade migration**: extended `active_search_active_record:upgrade`
-  with `UpgradeActiveSearchActiveRecordSchema` to idempotently swap
-  `field_values` indexes, create and backfill `active_search_ar_index_stats`,
-  and widen MySQL `TEXT` columns to `MEDIUMTEXT` (refusing irreversible `down`
-  when any row exceeds 65,535 bytes).
+  64 KB strict-mode truncation errors (SQLite/PostgreSQL schemas unchanged).
+- **Schema upgrade migration for `0.1.0` installs**: extended
+  `active_search_active_record:upgrade` with
+  `UpgradeActiveSearchActiveRecordSchema` (emitted alongside
+  `UseUtf8mb4BinCollationForActiveSearchArTerms`) to idempotently swap
+  `field_values` indexes, create and backfill `active_search_ar_index_stats`
+  from existing documents, and widen MySQL `TEXT` columns to `MEDIUMTEXT`
+  (preserving `LONGTEXT` if already wider; refusing irreversible `down` when
+  any row exceeds 65,535 bytes).
 
 ### Architecture and cleanup
 
@@ -40,13 +48,22 @@ All notable changes to `active_search-active_record` are documented in this file
   `Clause#source`, ignored `fields` argument in `field_weight`, and duplicate
   hit projection / type casting handled by upstream `Base#search` and
   `ActiveSearch::Results`; reused deserialized fields during highlighting.
-- **Docs and tests**: fixed integer assertion in `test/adapter_test.rb`,
-  removed stale `recompute_all_frequencies` reference, synced `0.1.0`
-  benchmark figures, and recorded updated 10k SQLite measurements in
-  `README.md` (file size 37.3 MB → 33.2 MB; single `add`/`replace`/`remove`
-  7.46 / 6.04 / 2.96 ms; write → search first-search latency 60.563 ms →
-  26.996 ms; batch 338.0 docs/sec; English term p50 25.036 ms, filter-only p50
-  223.603 ms).
+- **Docs and tests**: fixed integer assertion (`0.0` → `0`) in
+  `test/adapter_test.rb`, fixed expected `average_lengths` value (`1.0` → `0.0`)
+  for a zero-length field in `test/coverage_test.rb`, removed stale
+  `recompute_all_frequencies` reference, synced `0.1.0` benchmark figures, and
+  recorded updated 10k SQLite measurements in `README.md` (file size 37.3 MB →
+  33.2 MB; single `add`/`replace`/`remove` 7.46 / 6.04 / 2.96 ms; write →
+  search first-search latency 60.563 ms → 26.996 ms; batch 338.0 docs/sec;
+  English term p50 25.036 ms, filter-only p50 223.603 ms).
+
+### Upgrading from 0.1.0
+
+1. Update your `Gemfile` to `gem "active_search-active_record", "~> 0.2.0"`
+   and run `bundle update active_search-active_record`.
+2. Run `bin/rails generate active_search_active_record:upgrade` and
+   `bin/rails db:migrate`. No reindex is required for the schema changes
+   (reindex only if fixing prior MySQL collation collisions).
 
 ## 0.1.0 (alpha) - 2026-12-19
 
