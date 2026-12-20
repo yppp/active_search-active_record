@@ -58,6 +58,15 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_operator results.first[:score], :>, results.last[:score]
   end
 
+  test "score_documents guards against nil field_lengths_json" do
+    index_document("1", title: "Ruby", content: "Guide")
+    ActiveSearchActiveRecord::Models::Document.where(document_id: "1").update_all(field_lengths_json: nil)
+
+    results = search("Ruby")[:results]
+    assert_equal [ "1" ], results.map { |row| row[:id] }
+    assert_operator results.first[:score], :>, 0
+  end
+
   test "BM25 length normalization uses real avgdl instead of falling back to 1.0" do
     index_document("101", title: "doc", content: "ruby alpha beta gamma delta")
     index_document("102", title: "doc", content: ( "ruby " * 5 ) + ( "alpha " * 45 ))

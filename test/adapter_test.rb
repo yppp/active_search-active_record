@@ -375,6 +375,8 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal 2, response[:results].length
     assert_equal 0, search("Ruby", limit: 0)[:results].length
     assert_equal 5, search("Ruby", limit: 0)[:total]
+    assert_equal 0, search("Ruby", limit: -1)[:results].length
+    assert_equal 5, search("Ruby", offset: -3)[:results].length
   end
 
   test "returns typed fields" do
@@ -604,6 +606,11 @@ class AdapterTest < ActiveSearchActiveRecordTest
 
     leading_ws = "   one two three four"
     assert_equal leading_ws, @adapter.send(:word_snippet, leading_ws, 4)
+
+    assert_equal "", @adapter.send(:word_snippet, "hello world", 0)
+    assert_equal "", @adapter.send(:word_snippet, "hello world", -2)
+    assert_equal "", @adapter.send(:character_snippet, "hello world", 0)
+    assert_equal "", @adapter.send(:character_snippet, "hello world", -2)
   end
 
   test "phrase and OR scoring and highlighting exclude unmatched clauses and solo phrase tokens" do

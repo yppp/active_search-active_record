@@ -23,7 +23,10 @@ module ActiveSearchActiveRecord
         idf_by_id = term_rows.to_h do |term_id, _term, document_frequency|
           [ term_id, Math.log(1 + ((count - document_frequency + 0.5) / (document_frequency + 0.5))) ]
         end
-        lengths = documents.to_h { |document| [ document[:id], JSON.parse(document[:field_lengths_json]) ] }
+        lengths = documents.to_h do |document|
+          json = document[:field_lengths_json]
+          [ document[:id], json ? JSON.parse(json) : {} ]
+        end
 
         document_ids.to_h do |document_id|
           score = 0.0

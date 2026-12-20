@@ -93,6 +93,8 @@ module ActiveSearchActiveRecord
       end
 
       def word_snippet(marked, word_count)
+        return "" if word_count <= 0
+
         words = marked.split
         return marked if words.length <= word_count
 
@@ -108,6 +110,8 @@ module ActiveSearchActiveRecord
       end
 
       def character_snippet(marked, characters)
+        return "" if characters <= 0
+
         open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
         close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
 
