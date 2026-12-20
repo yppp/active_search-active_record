@@ -63,13 +63,14 @@ module ActiveSearchActiveRecord
       end
 
       def word_snippet(marked, word_count)
-        words = marked.split(/\s+/)
+        words = marked.split
         return marked if words.length <= word_count
 
         open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
         center = words.index { |word| word.include?(open_marker) } || 0
         start = [ center - word_count / 2, 0 ].max
         finish = [ start + word_count, words.length ].min
+        start = [ finish - word_count, 0 ].max if finish - start < word_count && start.positive?
         selected = balance_markers(words[start...finish].join(" "))
         selected = "#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS} #{selected}" if start.positive?
         selected = "#{selected} #{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}" if finish < words.length
@@ -163,31 +164,44 @@ module ActiveSearchActiveRecord
         balanced
       end
 
-      def mark_matches(text, terms)
+      def mark_matches(text, terms, term_positions: nil, start_position: 0)
         open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
         close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
         clean = text.delete("#{open_marker}#{close_marker}")
-        return clean if terms.empty?
+        lookup = term_positions || (terms.empty? ? {} : terms.reject(&:empty?).to_h { |term| [ term, :all ] })
+        return clean if lookup.empty?
 
         normalized, raw_starts, raw_ends = normalize_with_offsets(clean)
         intervals = []
-        terms.each do |term|
-          next if term.empty?
+        position = start_position
 
-          escaped = Regexp.escape(term)
-          if Tokenizer::CJK.match?(term)
-            term_length = term.length
-            normalized.scan(/(?=#{escaped})/) do
-              match_start = Regexp.last_match.begin(0)
-              match_end = match_start + term_length
-              intervals << [ raw_starts[match_start], raw_ends[match_end - 1] ] if match_end <= raw_starts.length
+        normalized.scan(Tokenizer::RUN_PATTERN) do |cjk, word|
+          match_start, match_end = Regexp.last_match.offset(0)
+          if cjk
+            chars = cjk.chars
+            chars.each_with_index do |char, offset|
+              spec = lookup[char]
+              if spec && (spec == :all || spec.include?(position + offset))
+                idx = match_start + offset
+                intervals << [ raw_starts[idx], raw_ends[idx] ] if idx < raw_starts.length
+              end
             end
+            chars.each_cons(2).with_index do |(left, right), offset|
+              bigram = left + right
+              spec = lookup[bigram]
+              if spec && (spec == :all || spec.include?(position + offset))
+                start_idx = match_start + offset
+                end_idx = start_idx + 1
+                intervals << [ raw_starts[start_idx], raw_ends[end_idx] ] if end_idx < raw_starts.length
+              end
+            end
+            position += chars.length
           else
-            pattern = /(?<!#{Tokenizer::NON_CJK_WORD_CHAR})#{escaped}(?!#{Tokenizer::NON_CJK_WORD_CHAR})/
-            normalized.scan(pattern) do
-              match_start, match_end = Regexp.last_match.offset(0)
+            spec = lookup[word]
+            if spec && (spec == :all || spec.include?(position))
               intervals << [ raw_starts[match_start], raw_ends[match_end - 1] ] if match_end > match_start
             end
+            position += 1
           end
         end
         return clean if intervals.empty?
@@ -205,19 +219,33 @@ module ActiveSearchActiveRecord
         result
       end
 
+      NFKC_JOIN_NEXT = /\A[\p{M}\uFF9E\uFF9F\u1160-\u11FF]/
+
       def normalize_with_offsets(text)
         normalized = +""
         raw_starts = []
         raw_ends = []
         raw_index = 0
-        text.each_char do |char|
-          norm = char.unicode_normalize(:nfkc).downcase
+        groups = []
+
+        text.scan(/\X/) do |cluster|
+          cluster_len = cluster.length
+          if !groups.empty? && NFKC_JOIN_NEXT.match?(cluster)
+            groups.last[0] << cluster
+            groups.last[2] = raw_index + cluster_len
+          else
+            groups << [ cluster.dup, raw_index, raw_index + cluster_len ]
+          end
+          raw_index += cluster_len
+        end
+
+        groups.each do |raw_chunk, start_offset, end_offset|
+          norm = raw_chunk.unicode_normalize(:nfkc).downcase
           norm.each_char do |norm_char|
             normalized << norm_char
-            raw_starts << raw_index
-            raw_ends << raw_index + 1
+            raw_starts << start_offset
+            raw_ends << end_offset
           end
-          raw_index += 1
         end
         [ normalized, raw_starts, raw_ends ]
       end

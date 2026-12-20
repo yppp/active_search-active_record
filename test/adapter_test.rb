@@ -468,6 +468,54 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal 1, cjk_hl.scan("</mark>").length
   end
 
+  test "highlighting matches NFD accented Latin and decomposed kana" do
+    opts = ActiveSearch::Highlighting::Options.new(true)
+    index_document("1", title: "cafe\u0301", content: "か\u3099い は\u309Aん ｶ\uFF9E")
+
+    latin = search("café", highlight_opts: opts)[:results]
+    assert_equal [ "1" ], latin.map { |row| row[:id] }
+    assert_equal "<mark>cafe\u0301</mark>", latin.first[:highlights][:title]
+
+    ga = search("がい", highlight_opts: opts)[:results]
+    assert_equal [ "1" ], ga.map { |row| row[:id] }
+    assert_includes ga.first[:highlights][:content], "<mark>か\u3099い</mark>"
+
+    pa = search("ぱん", highlight_opts: opts)[:results]
+    assert_equal [ "1" ], pa.map { |row| row[:id] }
+    assert_includes pa.first[:highlights][:content], "<mark>は\u309Aん</mark>"
+
+    halfwidth = search("ガ", highlight_opts: opts)[:results]
+    assert_equal [ "1" ], halfwidth.map { |row| row[:id] }
+    assert_includes halfwidth.first[:highlights][:content], "<mark>ｶ\uFF9E</mark>"
+  end
+
+  test "highlighting does not partially mark hyphenated, dotted, or underscored tokens" do
+    opts = ActiveSearch::Highlighting::Options.new(true)
+    index_document("1", title: "foo-bar foo.bar foo_bar foo", content: "foo-bar")
+
+    hl = search("foo", highlight_opts: opts)[:results].first[:highlights]
+    assert_equal "foo-bar foo.bar foo_bar <mark>foo</mark>", hl[:title]
+    refute_includes hl, :content
+
+    compound_hl = search("foo-bar", highlight_opts: opts)[:results].first[:highlights]
+    assert_equal "<mark>foo-bar</mark> foo.bar foo_bar foo", compound_hl[:title]
+  end
+
+  test "word_snippet shifts start back near end of text and ignores leading whitespace" do
+    open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
+    close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
+
+    words = (1..19).map { |i| "w#{i}" } + [ "#{open_marker}target#{close_marker}" ]
+    snippet = @adapter.send(:word_snippet, words.join(" "), 10)
+    visible_words = snippet.delete_prefix("#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS} ").split
+    assert_equal 10, visible_words.length
+    assert_equal "w11", visible_words.first
+    assert_equal "#{open_marker}target#{close_marker}", visible_words.last
+
+    leading_ws = "   one two three four"
+    assert_equal leading_ws, @adapter.send(:word_snippet, leading_ws, 4)
+  end
+
   test "field-restricted scoring does not leak BM25 score from unrequested fields" do
     index_document("1", title: "Ruby", content: "Python")
     index_document("2", title: "Ruby", content: "Ruby " * 50)
