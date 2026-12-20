@@ -201,38 +201,48 @@ query.
 
 | Measurement | Result |
 | --- | ---: |
-| Batch indexing (single 10k `flush_batch`) | 29.001 s |
-| Batch indexing rate | 344.8 docs/sec |
+| Batch indexing (single 10k `flush_batch`) | 29.585 s |
+| Batch indexing rate | 338.0 docs/sec |
 | Documents | 10,000 |
 | Terms | 3,068 |
 | Postings | 404,605 |
 | Field values | 40,000 |
-| SQLite file size | 37,347,328 bytes |
+| SQLite file size | 33,189,888 bytes |
 
 Separate **single-document write** measurement against an existing 10,000-doc
-SQLite index (3,010 terms, 416,115 postings; 5 runs each, median reported):
+SQLite index (5 runs each, median reported):
 
-| Operation | Before (full recompute) | After (incremental deltas) |
+| Operation | 0.1.0 (full recompute) | Current (incremental deltas + indexed `field_values`) |
 | --- | ---: | ---: |
-| Single `add` | 1,007.4 ms | 8.66 ms |
-| Single `replace` | 999.0 ms | 8.39 ms |
-| Single `remove` | 987.3 ms | 4.35 ms |
+| Single `add` | 1,007.4 ms | 7.46 ms |
+| Single `replace` | 999.0 ms | 6.04 ms |
+| Single `remove` | 987.3 ms | 2.96 ms |
 
-Query latency in milliseconds (after `IN (...)` chunking at `QUERY_CHUNK_SIZE = 400`):
+Write → search cycle on the same 10,000-doc SQLite index (`add` a new document
+then immediately search `english_term_0042`; 5 runs each, median reported):
+
+| Phase | Pre-stats (`field_lengths_json` scan) | Current (`active_search_ar_index_stats`) |
+| --- | ---: | ---: |
+| Write (`add`) | 5.981 ms | 7.347 ms |
+| First search after write | 60.563 ms | 26.996 ms |
+| Total write → search | 67.273 ms | 33.882 ms |
+
+Query latency in milliseconds (after `IN (...)` chunking at `QUERY_CHUNK_SIZE = 400`,
+unified term/posting resolution, and `[document_row_id, field]` index):
 
 | Query | Matches | p50 | p95 |
 | --- | ---: | ---: | ---: |
-| Japanese term (`山県`) | 593 | 31.601 | 75.711 |
-| Japanese compound (`全文検索`) | 1,966 | 118.178 | 164.121 |
-| English term (`english_term_0042`) | 524 | 28.476 | 29.403 |
-| Phrase (`"english_term_0042 english_term_0043"`) | 0 | 3.708 | 3.807 |
-| Text + filter (`english_term_0042`, `account_id: 1..50`) | 252 | 25.942 | 26.258 |
-| Filter only (`account_id: 1..50`) | 4,990 | 261.947 | 335.204 |
-| High-frequency term (`検索`) | 3,216 | 164.791 | 182.590 |
+| Japanese term (`山県`) | 593 | 27.462 | 34.479 |
+| Japanese compound (`全文検索`) | 1,966 | 109.372 | 145.407 |
+| English term (`english_term_0042`) | 524 | 25.036 | 34.531 |
+| Phrase (`"english_term_0042 english_term_0043"`) | 0 | 2.860 | 2.929 |
+| Text + filter (`english_term_0042`, `account_id: 1..50`) | 252 | 22.830 | 23.862 |
+| Filter only (`account_id: 1..50`) | 4,990 | 223.603 | 267.263 |
+| High-frequency term (`検索`) | 3,216 | 139.265 | 158.931 |
 
 Because BM25 scoring runs in Ruby, latency scales directly with candidate-set
-size: selective terms stay around ~26–32 ms, while common terms and multi-bigram
-queries matching thousands of documents grow into the 118–262 ms range. The
+size: selective terms stay around ~23–27 ms, while common terms and multi-bigram
+queries matching thousands of documents grow into the 109–224 ms range. The
 phrase query checks consecutive positions only after filtering to documents
 containing all phrase terms (0 documents matched those two adjacent random
 terms in this seed). These numbers are on SQLite only and are not a comparison

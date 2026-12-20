@@ -41,8 +41,12 @@ All notable changes to `active_search-active_record` are documented in this file
   hit projection / type casting handled by upstream `Base#search` and
   `ActiveSearch::Results`; reused deserialized fields during highlighting.
 - **Docs and tests**: fixed integer assertion in `test/adapter_test.rb`,
-  removed stale `recompute_all_frequencies` reference, and synced `0.1.0`
-  benchmark figures with `README.md`.
+  removed stale `recompute_all_frequencies` reference, synced `0.1.0`
+  benchmark figures, and recorded updated 10k SQLite measurements in
+  `README.md` (file size 37.3 MB → 33.2 MB; single `add`/`replace`/`remove`
+  7.46 / 6.04 / 2.96 ms; write → search first-search latency 60.563 ms →
+  26.996 ms; batch 338.0 docs/sec; English term p50 25.036 ms, filter-only p50
+  223.603 ms).
 
 ## 0.1.0 (alpha) - 2026-12-19
 
