@@ -57,7 +57,10 @@ class TokenizerTest < ActiveSearchActiveRecordTest
     emoji_tokens = ActiveSearchActiveRecord::Tokenizer.tokenize(("🔥" * 50_000) + "ruby")
     emoji_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - emoji_started
 
-    assert_equal [ "ruby" ], emoji_tokens.map(&:term)
+    assert_equal 50_001, emoji_tokens.length
+    assert_equal "🔥", emoji_tokens.first.term
+    assert_equal "ruby", emoji_tokens.last.term
+    assert_equal 50_000, emoji_tokens.last.position
     assert_operator emoji_elapsed, :<, 2.0, "Expected 50k emoji chars to tokenize in <2s, took #{emoji_elapsed.round(3)}s"
   end
 
