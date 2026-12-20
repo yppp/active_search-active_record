@@ -34,7 +34,8 @@ module ActiveSearchActiveRecord
           next if units.empty?
 
           normalized = stripped.unicode_normalize(:nfkc).downcase
-          ends_with_token = normalized.match?(/(?:#{Tokenizer::CJK}|#{Tokenizer::NON_CJK_WORD_CHAR})\z/)
+          ends_with_token = units.last[:kind] != :emoji &&
+            normalized.match?(/(?:#{Tokenizer::CJK}|#{Tokenizer::NON_CJK_WORD_CHAR})\z/)
           clauses << Clause.new(
             terms: units.map { |unit| unit[:terms].first },
             prefix: ends_with_token,
