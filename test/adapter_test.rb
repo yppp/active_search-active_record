@@ -842,4 +842,75 @@ class AdapterTest < ActiveSearchActiveRecordTest
     base_class.singleton_class.remove_method(:connection) if base_class.singleton_class.method_defined?(:connection, false)
     base_class.singleton_class.remove_method(:sanitize_sql_like) if base_class.singleton_class.method_defined?(:sanitize_sql_like, false)
   end
+
+  test "indexes and searches single emoji, ZWJ sequence, skin tone, flag, keycap, and variation selector with exact matching" do
+    index_document("1", title: "Launch 🔥", content: "Celebrate 👍🏽 with 👨‍👩‍👧‍👦 in 🇯🇵 step 1️⃣ ❤️")
+    index_document("2", title: "Reply 👍", content: "Solo 👨 in 🇺🇸 step 1 ❤")
+    index_document("3", title: "Keycap #️⃣ *️⃣", content: "Fullwidth １️⃣")
+
+    assert_equal [ "1" ], search("🔥")[:results].map { |row| row[:id] }
+    assert_equal [ "1" ], search("👨‍👩‍👧‍👦")[:results].map { |row| row[:id] }
+    assert_equal [ "2" ], search("👨")[:results].map { |row| row[:id] }
+    assert_equal [ "1" ], search("👍🏽")[:results].map { |row| row[:id] }
+    assert_equal [ "2" ], search("👍")[:results].map { |row| row[:id] }
+    assert_equal [ "1" ], search("🇯🇵")[:results].map { |row| row[:id] }
+    assert_equal [ "2" ], search("🇺🇸")[:results].map { |row| row[:id] }
+    assert_equal [ "1" ], search("❤️")[:results].map { |row| row[:id] }
+    assert_equal [ "2" ], search("❤")[:results].map { |row| row[:id] }
+    assert_equal %w[1 3], search("1️⃣")[:results].map { |row| row[:id] }.sort
+    assert_equal [ "2" ], search("1")[:results].map { |row| row[:id] }
+    assert_equal [ "3" ], search("#️⃣")[:results].map { |row| row[:id] }
+    assert_equal [ "3" ], search("*️⃣")[:results].map { |row| row[:id] }
+
+    # Mixed text + emoji AND and trailing * after emoji (exact).
+    assert_equal [ "1" ], search("Launch 🔥")[:results].map { |row| row[:id] }
+    assert_equal 0, search("Reply 🔥")[:total]
+    assert_equal [ "1" ], search("🔥*")[:results].map { |row| row[:id] }
+    assert_equal %w[1 3], search("1️⃣*")[:results].map { |row| row[:id] }.sort
+  end
+
+  test "searches and highlights mixed Japanese and emoji phrases with multi-codepoint offsets" do
+    index_document("1", title: "全文🔥検索", content: "👨‍👩‍👧‍👦 と 🇯🇵 と 👍🏽 の 検索 １️⃣ ガイド")
+    index_document("2", title: "全文 検索", content: "🔥")
+
+    phrase = search('"全文🔥検索"', highlight_opts: ActiveSearch::Highlighting::Options.new(true))
+    assert_equal [ "1" ], phrase[:results].map { |row| row[:id] }
+    assert_equal "<mark>全文🔥検索</mark>", phrase[:results].first[:highlights][:title]
+
+    opts = ActiveSearch::Highlighting::Options.new(true)
+    zwj_hl = search("👨‍👩‍👧‍👦", highlight_opts: opts)[:results].first[:highlights][:content]
+    assert_equal "<mark>👨‍👩‍👧‍👦</mark> と 🇯🇵 と 👍🏽 の 検索 １️⃣ ガイド", zwj_hl
+
+    # Offsets for terms after multi-codepoint emoji clusters must stay exact.
+    after_hl = search("検索", fields: [ :content ], highlight_opts: opts)[:results].first[:highlights][:content]
+    assert_equal "👨‍👩‍👧‍👦 と 🇯🇵 と 👍🏽 の <mark>検索</mark> １️⃣ ガイド", after_hl
+
+    # Keycap normalization highlights the original fullwidth source text cleanly.
+    kc_hl = search("1️⃣", highlight_opts: opts)[:results].first[:highlights][:content]
+    assert_equal "👨‍👩‍👧‍👦 と 🇯🇵 と 👍🏽 の 検索 <mark>１️⃣</mark> ガイド", kc_hl
+
+    flag_hl = search("🇯🇵", highlight_opts: opts)[:results].first[:highlights][:content]
+    assert_includes flag_hl, "<mark>🇯🇵</mark>"
+
+    skin_hl = search("👍🏽", highlight_opts: opts)[:results].first[:highlights][:content]
+    assert_includes skin_hl, "<mark>👍🏽</mark>"
+
+    # field_length counts each emoji cluster as 1.
+    row = ActiveSearchActiveRecord::Models::Document.find_by!(document_id: "1")
+    lengths = JSON.parse(row.field_lengths_json)
+    assert_equal 5, lengths["title"]
+    assert_equal 12, lengths["content"]
+  end
+
+  test "character snippets do not split multi-codepoint emoji grapheme clusters" do
+    index_document("1", title: "emoji", content: "aaa👨‍👩‍👧‍👦🇯🇵👍🏽1️⃣🔥bbb")
+    options = ActiveSearch::Highlighting::Options.new(content: { snippet: { characters: 3 } })
+
+    fragment = search("🇯🇵", highlight_opts: options)[:results].first[:highlights][:content]
+    assert_equal "#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}👨‍👩‍👧‍👦<mark>🇯🇵</mark>👍🏽#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}", fragment
+
+    kc_options = ActiveSearch::Highlighting::Options.new(content: { snippet: { characters: 2 } })
+    kc_fragment = search("1️⃣", highlight_opts: kc_options)[:results].first[:highlights][:content]
+    assert_equal "#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}👍🏽<mark>1️⃣</mark>#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}", kc_fragment
+  end
 end

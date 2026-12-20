@@ -121,4 +121,63 @@ class TokenizerTest < ActiveSearchActiveRecordTest
     assert_equal 2_000, parsed.length
     assert_operator elapsed, :<, 1.0, "Expected 2k phrases to parse in <1s, took #{elapsed.round(3)}s"
   end
+
+  test "tokenizes emoji grapheme clusters as single-position tokens" do
+    samples = "🔥 👍 👍🏽 👨‍👩‍👧‍👦 👩‍💻 🏳️‍🌈 🏴󠁧󠁢󠁳󠁣󠁴󠁿 🇯🇵 🇺🇸 1️⃣ #️⃣ *️⃣ ❤️ ❤"
+    tokens = ActiveSearchActiveRecord::Tokenizer.tokenize(samples)
+    expected = %w[🔥 👍 👍🏽 👨‍👩‍👧‍👦 👩‍💻 🏳️‍🌈 🏴󠁧󠁢󠁳󠁣󠁴󠁿 🇯🇵 🇺🇸 1️⃣ #️⃣ *️⃣ ❤️ ❤]
+    assert_equal expected, tokens.map(&:term)
+    assert_equal (0...expected.length).to_a, tokens.map(&:position)
+
+    # Adjacent flags, keycaps next to digits, and fullwidth keycaps normalize cleanly.
+    adjacent = ActiveSearchActiveRecord::Tokenizer.tokenize("🇯🇵🇺🇸 21️⃣ １️⃣2 foo-1️⃣ 1️⃣-foo")
+    assert_equal %w[🇯🇵 🇺🇸 2 1️⃣ 1️⃣ 2 foo 1️⃣ 1️⃣ foo], adjacent.map(&:term)
+    assert_equal (0...10).to_a, adjacent.map(&:position)
+
+    # Non-emoji pictographs, lone regional indicators, and lone skin-tone modifiers are skipped.
+    ignored = ActiveSearchActiveRecord::Tokenizer.tokenize("★ ♪ → ✓ 🇯 🏽 a\u20E3")
+    assert_equal [ "a\u20E3" ], ignored.map(&:term)
+
+    # tokenize_from and tokenize_elements preserve offsets and inter-element position gaps.
+    from_tokens, end_pos = ActiveSearchActiveRecord::Tokenizer.new.tokenize_from("🔥 👨‍👩‍👧‍👦", offset: 3)
+    assert_equal %w[🔥 👨‍👩‍👧‍👦], from_tokens.map(&:term)
+    assert_equal [ 3, 4 ], from_tokens.map(&:position)
+    assert_equal 5, end_pos
+
+    elem_tokens = ActiveSearchActiveRecord::Tokenizer.tokenize_elements([ "👍🏽", "🇯🇵 ruby" ])
+    assert_equal %w[👍🏽 🇯🇵 ruby], elem_tokens.map(&:term)
+    assert_equal [ 0, 2, 3 ], elem_tokens.map(&:position)
+  end
+
+  test "field length counts each emoji grapheme cluster as one" do
+    assert_equal 7, ActiveSearchActiveRecord::Tokenizer.field_length("Ruby 🔥 👍🏽 👨‍👩‍👧‍👦 🇯🇵 1️⃣ 検")
+    assert_equal 5, ActiveSearchActiveRecord::Tokenizer.field_length("全文🔥検索")
+  end
+
+  test "query parser handles emoji phrases and keeps trailing * after emoji exact" do
+    parser = ActiveSearchActiveRecord::QueryParser.new
+
+    jp_phrase = parser.parse('"全文🔥検索"')
+    assert_equal 1, jp_phrase.length
+    assert jp_phrase.first.phrase
+    assert_equal %w[全文 🔥 検索], jp_phrase.first.terms
+    assert_equal [ 0, 2, 3 ], jp_phrase.first.positions
+
+    spaced_phrase = parser.parse('"全文 🔥 検索"')
+    assert_equal %w[全文 🔥 検索], spaced_phrase.first.terms
+    assert_equal [ 0, 2, 3 ], spaced_phrase.first.positions
+
+    [ "🔥*", "1️⃣*", "*️⃣*", "ruby🔥*", "全文🔥*" ].each do |query|
+      clause = parser.parse(query).first
+      refute clause.prefix, "expected #{query.inspect} to be treated as exact (prefix: false)"
+    end
+
+    emoji_then_prefix = parser.parse("🔥ruby*").first
+    assert emoji_then_prefix.prefix
+    assert_equal %w[🔥 ruby], emoji_then_prefix.terms
+
+    emoji_then_cjk_prefix = parser.parse("🔥全文*").first
+    assert emoji_then_cjk_prefix.prefix
+    assert_equal %w[🔥 全文], emoji_then_cjk_prefix.terms
+  end
 end
