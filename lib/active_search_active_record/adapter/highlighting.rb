@@ -114,14 +114,23 @@ module ActiveSearchActiveRecord
 
         open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
         close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
+        marker_chars = "#{Regexp.escape(open_marker)}#{Regexp.escape(close_marker)}"
+        marker_pattern = /[#{marker_chars}]|[^#{marker_chars}]+/
 
+        segments = []
         plain_length = 0
         center = nil
-        marked.each_char do |char|
-          if char == open_marker
+        marked.scan(marker_pattern) do |part|
+          if part == open_marker
             center ||= plain_length
-          elsif char != close_marker
-            plain_length += 1
+            segments << :open
+          elsif part == close_marker
+            segments << :close
+          else
+            part.scan(/\X/) do |cluster|
+              segments << cluster
+              plain_length += 1
+            end
           end
         end
         return marked if plain_length <= characters
@@ -136,14 +145,15 @@ module ActiveSearchActiveRecord
         in_mark = false
         started_mark = false
 
-        marked.each_char do |char|
-          if char == open_marker
+        segments.each do |segment|
+          case segment
+          when :open
             in_mark = true
             if position >= start && position < finish
               selected << open_marker
               started_mark = true
             end
-          elsif char == close_marker
+          when :close
             if started_mark
               selected << close_marker
               started_mark = false
@@ -155,7 +165,7 @@ module ActiveSearchActiveRecord
                 selected << open_marker
                 started_mark = true
               end
-              selected << char
+              selected << segment
             end
             position += 1
           end
@@ -211,10 +221,9 @@ module ActiveSearchActiveRecord
         intervals = []
         position = start_position
 
-        normalized.scan(Tokenizer::RUN_PATTERN) do |cjk, word|
-          match_start, match_end = Regexp.last_match.offset(0)
-          if cjk
-            chars = cjk.chars
+        Tokenizer.scan_runs_with_offsets(normalized) do |run, kind, match_start, match_end|
+          if kind == :cjk
+            chars = run.chars
             chars.each_with_index do |char, offset|
               spec = lookup[char]
               if spec && (spec == :all || spec.include?(position + offset))
@@ -233,7 +242,7 @@ module ActiveSearchActiveRecord
             end
             position += chars.length
           else
-            spec = lookup[word]
+            spec = lookup[run]
             if spec && (spec == :all || spec.include?(position))
               intervals << [ raw_starts[match_start], raw_ends[match_end - 1] ] if match_end > match_start
             end
