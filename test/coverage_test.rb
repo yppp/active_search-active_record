@@ -58,16 +58,39 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_operator results.first[:score], :>, results.last[:score]
   end
 
+  test "BM25 length normalization uses real avgdl instead of falling back to 1.0" do
+    index_document("101", title: "doc", content: "ruby alpha beta gamma delta")
+    index_document("102", title: "doc", content: ( "ruby " * 5 ) + ( "alpha " * 45 ))
+    8.times do |i|
+      index_document((200 + i).to_s, title: "doc", content: "alpha " * 55)
+    end
+
+    # avgdl(content) = (5 + 50 + 8 * 55) / 10 = 49.5
+    averages = @adapter.send(:average_lengths, @index.index_name.to_s, [ :title, :content ])
+    assert_in_delta 49.5, averages["content"], 1e-9
+
+    results = search("ruby")[:results]
+    assert_equal %w[102 101], results.map { |row| row[:id] }
+
+    idf = Math.log(1 + ((10 - 2 + 0.5) / (2 + 0.5)))
+    expected_102 = idf * ((5 * 2.2) / (5 + 1.2 * (0.25 + 0.75 * 50 / 49.5)))
+    expected_101 = idf * ((1 * 2.2) / (1 + 1.2 * (0.25 + 0.75 * 5 / 49.5)))
+    scores = results.to_h { |row| [ row[:id], row[:score] ] }
+    assert_in_delta expected_102, scores["102"], 1e-6
+    assert_in_delta expected_101, scores["101"], 1e-6
+    assert_operator scores["102"], :>, scores["101"]
+  end
+
   test "individual write and delete invalidate the BM25 field-average cache" do
     index_document("1", title: "Short", content: "alpha")
     index_document("2", title: "Match", content: "alpha beta gamma delta Ruby")
 
     # Populate cache before subsequent individual write/delete calls.
     search("Ruby")
-    assert_in_delta 3.0, @adapter.send(:average_lengths, @index.index_name.to_s, [ :content ])[:content], 0.001
+    assert_in_delta 3.0, @adapter.send(:average_lengths, @index.index_name.to_s, [ :content ])["content"], 0.001
 
     index_document("3", title: "Long", content: ( "padding " * 99 ) + "Ruby")
-    assert_in_delta 35.333, @adapter.send(:average_lengths, @index.index_name.to_s, [ :content ])[:content], 0.01
+    assert_in_delta 35.333, @adapter.send(:average_lengths, @index.index_name.to_s, [ :content ])["content"], 0.01
     after_write_scores = search("Ruby")[:results].to_h { |row| [ row[:id], row[:score] ] }
     fresh_after_write = search("Ruby", adapter: ActiveSearchActiveRecord::Adapter.new)[:results]
       .to_h { |row| [ row[:id], row[:score] ] }
@@ -76,7 +99,7 @@ class CoverageTest < ActiveSearchActiveRecordTest
     end
 
     @adapter.remove(@index, "3")
-    assert_in_delta 3.0, @adapter.send(:average_lengths, @index.index_name.to_s, [ :content ])[:content], 0.001
+    assert_in_delta 3.0, @adapter.send(:average_lengths, @index.index_name.to_s, [ :content ])["content"], 0.001
     after_delete_scores = search("Ruby")[:results].to_h { |row| [ row[:id], row[:score] ] }
     fresh_after_delete = search("Ruby", adapter: ActiveSearchActiveRecord::Adapter.new)[:results]
       .to_h { |row| [ row[:id], row[:score] ] }
@@ -91,8 +114,8 @@ class CoverageTest < ActiveSearchActiveRecordTest
     index_name = @index.index_name.to_s
 
     index_document("1", title: "Ruby one", content: "alpha beta", adapter: writer)
-    assert_in_delta 2.0, reader.send(:average_lengths, index_name, [ :title, :content ])[:title], 0.001
-    assert_in_delta 2.0, reader.send(:average_lengths, index_name, [ :title, :content ])[:content], 0.001
+    assert_in_delta 2.0, reader.send(:average_lengths, index_name, [ :title, :content ])["title"], 0.001
+    assert_in_delta 2.0, reader.send(:average_lengths, index_name, [ :title, :content ])["content"], 0.001
 
     # Replace document 1 removing :content and extending :title; add doc 2 with empty :content.
     index_document("1", title: "Ruby one two three", adapter: writer)
@@ -105,9 +128,9 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_equal [ 1, 0 ], stats["content"]
 
     averages = reader.send(:average_lengths, index_name, [ :title, :content ])
-    assert_in_delta 2.5, averages[:title], 0.001
+    assert_in_delta 2.5, averages["title"], 0.001
     # Matches pre-stats average_lengths semantics: count=1, sum=0 => 0.0 (BM25 clamps via [average, 1].max).
-    assert_in_delta 0.0, averages[:content], 0.001
+    assert_in_delta 0.0, averages["content"], 0.001
 
     writer.remove(@index, "1")
     stats_after = ActiveSearchActiveRecord::Models::IndexStat.where(index_name: index_name).pluck(:field, :document_count, :length_sum)

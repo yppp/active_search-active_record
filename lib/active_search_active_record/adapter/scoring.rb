@@ -58,9 +58,10 @@ module ActiveSearchActiveRecord
       def average_lengths(index_name, fields, stats: nil)
         stats ||= index_stats(index_name)
         fields.to_h do |field|
-          sum = stats[:sums][field.to_s].to_f
-          count = stats[:counts][field.to_s].to_i
-          [ field, count.zero? ? 1.0 : sum / count ]
+          key = field.to_s
+          sum = stats[:sums][key].to_f
+          count = stats[:counts][key].to_i
+          [ key, count.zero? ? 1.0 : sum / count ]
         end
       end
 
