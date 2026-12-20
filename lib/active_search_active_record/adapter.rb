@@ -19,7 +19,11 @@ module ActiveSearchActiveRecord
     include Highlighting
 
     QueryPlan = Data.define(:index_name, :fields, :operator, :clauses, :conditions,
-      :sort, :limit, :offset, :highlight_opts, :hit_fields, :definition)
+      :sort, :limit, :offset, :highlight_opts, :hit_fields, :definition, :has_query) do
+      def initialize(has_query: false, **kwargs)
+        super(**kwargs, has_query: has_query)
+      end
+    end
 
     TABLE_NAMES = %w[
       active_search_ar_documents

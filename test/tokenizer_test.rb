@@ -32,6 +32,15 @@ class TokenizerTest < ActiveSearchActiveRecordTest
     assert_equal [ "全文", "文検", "検索" ], ActiveSearchActiveRecord::Tokenizer.query_terms("全文検索")
   end
 
+  test "tokenizes non-Latin non-CJK Unicode scripts without splitting combining marks or katakana prolonged mark" do
+    tokens = ActiveSearchActiveRecord::Tokenizer.tokenize("Привет Ελλάδα مرحبا שלום हिन्दी สวัสดี")
+    assert_equal %w[привет ελλάδα مرحبا שלום हिन्दी สวัสดี], tokens.map(&:term)
+    assert_equal [ 0, 1, 2, 3, 4, 5 ], tokens.map(&:position)
+
+    kana_tokens = ActiveSearchActiveRecord::Tokenizer.tokenize("データベース")
+    refute_includes kana_tokens.map(&:term), "ー"
+  end
+
   test "field length counts words plus CJK characters" do
     assert_equal 5, ActiveSearchActiveRecord::Tokenizer.field_length("Ruby 全文検索")
   end

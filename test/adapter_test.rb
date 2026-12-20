@@ -88,6 +88,40 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal 0, search("Python")[:total]
   end
 
+  test "non-empty queries that produce zero tokens return zero matches" do
+    index_document("1", title: "Ruby", content: "Programming")
+    index_document("2", title: "Python", content: "Guide")
+
+    [ "???", '""', "*", "+++", "!!!" ].each do |query|
+      response = search(query)
+      assert_equal 0, response[:total], "expected 0 matches for #{query.inspect}"
+      assert_equal [], response[:results]
+    end
+
+    assert_equal 2, search(nil)[:total]
+    assert_equal 2, search("")[:total]
+    assert_equal 2, search("   ")[:total]
+  end
+
+  test "non-Latin non-CJK scripts search and highlight accurately" do
+    index_document("1", title: "Unicode", content: "Привет мир Ελλάδα مرحبا שלום हिन्दी สวัสดี")
+    index_document("2", title: "Distractor", content: "Приветствие мирный other text")
+    opts = ActiveSearch::Highlighting::Options.new(true)
+
+    {
+      "Привет" => "<mark>Привет</mark> мир",
+      "Ελλάδα" => "<mark>Ελλάδα</mark>",
+      "مرحبا" => "<mark>مرحبا</mark>",
+      "שלום" => "<mark>שלום</mark>",
+      "हिन्दी" => "<mark>हिन्दी</mark>",
+      "สวัสดี" => "<mark>สวัสดี</mark>"
+    }.each do |term, expected_snippet|
+      response = search(term, highlight_opts: opts)
+      assert_equal [ "1" ], response[:results].map { |row| row[:id] }, "expected only doc 1 for #{term}"
+      assert_includes response[:results].first[:highlights][:content], expected_snippet
+    end
+  end
+
   test "restricts search fields" do
     index_document("1", title: "Ruby", content: "Programming")
     assert_equal 0, search("Programming", fields: [ :title ])[:total]

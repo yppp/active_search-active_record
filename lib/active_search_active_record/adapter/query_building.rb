@@ -9,6 +9,7 @@ module ActiveSearchActiveRecord
           fields: query_context.fields || index.definition.search_fields,
           operator: query_context.operator || :and,
           clauses: QueryParser.new.parse(query_context.query),
+          has_query: query_context.query.present?,
           conditions: query_context.all_conditions,
           sort: query_context.sort,
           limit: query_context.limit,
@@ -89,7 +90,9 @@ module ActiveSearchActiveRecord
 
       def candidate_ids(plan, resolved_terms: nil)
         scope = Models::Document.where(index_name: plan.index_name)
-        return scope.pluck(:id) if plan.clauses.empty?
+        if plan.clauses.empty?
+          return plan.has_query ? [] : scope.pluck(:id)
+        end
 
         resolved_terms ||= resolve_query_terms(plan)
         clause_candidates = plan.clauses.map { |clause| documents_for_clause(plan, clause, resolved_terms: resolved_terms) }

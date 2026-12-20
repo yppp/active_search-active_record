@@ -3,8 +3,12 @@ module ActiveSearchActiveRecord
     Token = Data.define(:term, :position)
 
     CJK = /[\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}]/
-    LATIN_RUN = /[\p{Latin}\p{Nd}]+(?:[._-][\p{Latin}\p{Nd}]+)*/
-    RUN_PATTERN = /(?<cjk>[\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}]+)|(?<latin>[\p{Latin}\p{Nd}]+(?:[._-][\p{Latin}\p{Nd}]+)*)/
+    # Exclude CJK scripts and Japanese non-script letter/mark codepoints (e.g. U+30FC "ー",
+    # combining dakuten/handakuten U+3099/U+309A, and iteration marks) so they do not become
+    # standalone word tokens.
+    NON_CJK_WORD_CHAR = /[\p{L}\p{M}\p{Nd}&&[^\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}\u3006\u302A-\u302D\u3031-\u3035\u303C\u3099\u309A\u30FC]]/
+    WORD_RUN = /#{NON_CJK_WORD_CHAR}+(?:[._-]#{NON_CJK_WORD_CHAR}+)*/
+    RUN_PATTERN = /(?<cjk>[\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}]+)|(?<word>#{WORD_RUN})/
 
     class << self
       def tokenize(text)
@@ -21,7 +25,7 @@ module ActiveSearchActiveRecord
 
       def field_length(text)
         normalized = text.to_s.unicode_normalize(:nfkc).downcase
-        normalized.scan(LATIN_RUN).size + normalized.scan(CJK).size
+        normalized.scan(WORD_RUN).size + normalized.scan(CJK).size
       end
     end
 

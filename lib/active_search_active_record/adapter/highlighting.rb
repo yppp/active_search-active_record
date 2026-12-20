@@ -183,7 +183,7 @@ module ActiveSearchActiveRecord
               intervals << [ raw_starts[match_start], raw_ends[match_end - 1] ] if match_end <= raw_starts.length
             end
           else
-            pattern = /(?<![\p{Latin}\p{Nd}])#{escaped}(?![\p{Latin}\p{Nd}])/
+            pattern = /(?<!#{Tokenizer::NON_CJK_WORD_CHAR})#{escaped}(?!#{Tokenizer::NON_CJK_WORD_CHAR})/
             normalized.scan(pattern) do
               match_start, match_end = Regexp.last_match.offset(0)
               intervals << [ raw_starts[match_start], raw_ends[match_end - 1] ] if match_end > match_start
