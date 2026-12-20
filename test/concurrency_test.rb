@@ -108,6 +108,106 @@ class ConcurrencyTest < ActiveSearchActiveRecordTest
     assert_equal 2, ActiveSearchActiveRecord::Adapter.new.search(@index, ActiveSearch::QueryContext.new(query: "Sharedsnap"))[:total]
   end
 
+  test "replace and remove inside a transaction with a prior snapshot keep document_frequency exact" do
+    skip "SQLite holds a database-level lock across an open transaction" if sqlite_adapter?
+
+    index_name = @index.index_name.to_s
+    snap_taken = Queue.new
+    writer_a_done = Queue.new
+    errors = Queue.new
+
+    # Replace case: writer B opens a REPEATABLE READ snapshot before writer A inserts doc "snap-r".
+    # Without a locking read on postings, writer B misses writer A's postings and double-increments df.
+    thread_b = Thread.new do
+      adapter = ActiveSearchActiveRecord::Adapter.new
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        ActiveRecord::Base.transaction do
+          connection.select_value("SELECT COUNT(*) FROM active_search_ar_postings")
+          snap_taken << true
+          writer_a_done.pop
+          adapter.add(@index, ActiveSearch::Document.new(
+            id: "snap-r",
+            data: { title: "Sharedreplace versiontwo", content: "two", account_id: 2, status: "b" },
+            definition: @index.definition
+          ))
+        end
+      end
+    rescue StandardError => e
+      writer_a_done << true if writer_a_done.empty?
+      errors << [ "b", e ]
+    end
+
+    thread_a = Thread.new do
+      adapter = ActiveSearchActiveRecord::Adapter.new
+      ActiveRecord::Base.connection_pool.with_connection do
+        snap_taken.pop
+        adapter.add(@index, ActiveSearch::Document.new(
+          id: "snap-r",
+          data: { title: "Sharedreplace versionone", content: "one", account_id: 1, status: "a" },
+          definition: @index.definition
+        ))
+      end
+    rescue StandardError => e
+      errors << [ "a", e ]
+    ensure
+      writer_a_done << true
+    end
+
+    [ thread_a, thread_b ].each(&:join)
+    captured_errors = []
+    captured_errors << errors.pop until errors.empty?
+    assert_empty captured_errors, "Unexpected errors during replace: #{captured_errors.inspect}"
+
+    assert_equal 1, ActiveSearchActiveRecord::Models::Document.where(index_name: index_name, document_id: "snap-r").count
+    assert_equal 1, ActiveSearchActiveRecord::Models::Term.find_by!(index_name: index_name, term: "sharedreplace").document_frequency
+    assert_equal 0, ActiveSearchActiveRecord::Models::Term.find_by!(index_name: index_name, term: "versionone").document_frequency
+    assert_equal 1, ActiveSearchActiveRecord::Models::Term.find_by!(index_name: index_name, term: "versiontwo").document_frequency
+    assert_equal 1, ActiveSearchActiveRecord::Models::IndexStat.find_by!(index_name: index_name, field: ActiveSearchActiveRecord::Adapter::DOCUMENT_COUNT_FIELD).document_count
+
+    # Remove case: writer B opens a REPEATABLE READ snapshot before writer A inserts doc "snap-d".
+    # Without a locking read on postings, writer B deletes writer A's postings without decrementing df.
+    snap_taken = Queue.new
+    writer_a_done = Queue.new
+    thread_b = Thread.new do
+      adapter = ActiveSearchActiveRecord::Adapter.new
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        ActiveRecord::Base.transaction do
+          connection.select_value("SELECT COUNT(*) FROM active_search_ar_postings")
+          snap_taken << true
+          writer_a_done.pop
+          adapter.remove(@index, "snap-d")
+        end
+      end
+    rescue StandardError => e
+      writer_a_done << true if writer_a_done.empty?
+      errors << [ "b-remove", e ]
+    end
+
+    thread_a = Thread.new do
+      adapter = ActiveSearchActiveRecord::Adapter.new
+      ActiveRecord::Base.connection_pool.with_connection do
+        snap_taken.pop
+        adapter.add(@index, ActiveSearch::Document.new(
+          id: "snap-d",
+          data: { title: "Sharedremove", content: "temp", account_id: 3, status: "c" },
+          definition: @index.definition
+        ))
+      end
+    rescue StandardError => e
+      errors << [ "a-insert", e ]
+    ensure
+      writer_a_done << true
+    end
+
+    [ thread_a, thread_b ].each(&:join)
+    captured_errors = []
+    captured_errors << errors.pop until errors.empty?
+    assert_empty captured_errors, "Unexpected errors during remove: #{captured_errors.inspect}"
+
+    assert_equal 0, ActiveSearchActiveRecord::Models::Document.where(index_name: index_name, document_id: "snap-d").count
+    assert_equal 0, ActiveSearchActiveRecord::Models::Term.find_by!(index_name: index_name, term: "sharedremove").document_frequency
+  end
+
   test "SQLite writer retries through a 300ms write lock with a short connection timeout" do
     skip "SQLite-specific busy lock contention test" unless sqlite_adapter?
 
