@@ -2,6 +2,12 @@
 
 All notable changes to `active_search-active_record` are documented in this file.
 
+## Unreleased
+
+- Lowered `required_ruby_version` from `>= 3.3` to `>= 3.2` so this adapter
+  does not narrow upstream `rails-active_search`'s supported Ruby range.
+- Added Ruby `3.2` to the CI matrix for SQLite, PostgreSQL 16, and MySQL 8.
+
 ## 0.2.0 (alpha) - 2026-12-20
 
 Alpha release updating the schema for smaller indexes, incremental cross-process

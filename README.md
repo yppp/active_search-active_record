@@ -24,6 +24,9 @@ database-specific full-text extensions":
 
 ## Installation
 
+Requires Ruby `>= 3.2` and Rails / Active Record `>= 8.1` (matching
+`rails-active_search`).
+
 Add `rails-active_search` and `active_search-active_record` to your `Gemfile`:
 
 ```ruby
