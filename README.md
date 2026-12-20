@@ -157,12 +157,13 @@ The install generator creates five ordinary tables:
 - `active_search_ar_index_stats` stores incremental per-index document counts
   and per-field length sums/counts for BM25 scoring.
 
-Text is normalized with Unicode NFKC and downcased. Latin/digit runs become
-word tokens; `.`, `_`, and `-` remain inside a run only when they occur between
-alphanumerics. Hiragana, Katakana, Han, and Hangul runs emit character
-unigrams and bigrams. A one-character CJK query uses its unigram; a longer CJK
-query requires all of its bigrams. Field length counts Latin words plus CJK
-characters, not emitted bigrams.
+Text is normalized with Unicode NFKC and downcased. Non-CJK Unicode letter,
+combining mark, and digit runs become word tokens (excluding Japanese
+non-script marks such as `ー` U+30FC); `.`, `_`, and `-` remain inside a run
+only when they occur between word characters. Hiragana, Katakana, Han, and
+Hangul runs emit character unigrams and bigrams. A one-character CJK query
+uses its unigram; a longer CJK query requires all of its bigrams. Field
+length counts word tokens plus CJK characters, not emitted bigrams.
 
 Text queries find candidates through the postings table and compute BM25
 relevance in Ruby using incremental per-index statistics from
@@ -189,7 +190,10 @@ Article.search("検索")                         # Japanese bigram
 Article.search("検")                           # Japanese single-character query
 ```
 
-Empty quoted phrases (`""`) are ignored.
+Empty quoted phrases (`""`) are ignored as clauses; if a non-empty query
+produces zero tokens (for example `""`, `"???"`, `"*"`, or `"+++"`), it
+returns zero matches rather than every document in the index. Blank or `nil`
+queries remain filter-only scans.
 
 Text search can be restricted to declared text fields (and BM25 scoring is
 scoped to those fields):
@@ -293,8 +297,15 @@ with a native full-text engine.
   adds rows and does not preserve database-native constraints or column types.
 - There is no stemming, synonym expansion, typo tolerance, fuzzy matching,
   aggregation, grouping, autocomplete, or advanced highlighting analysis.
-- **Non-Latin, non-CJK scripts** (such as Cyrillic, Arabic, Greek, and Thai)
-  currently produce no tokens and will not match text queries.
+- **Non-Latin, non-CJK scripts** (such as Cyrillic, Greek, Arabic, Hebrew,
+  Devanagari, and Thai) are tokenized as whole word runs without dictionary
+  segmentation or script-specific stemming/diacritic folding (so unspaced
+  scripts such as Thai match space-delimited runs rather than sub-words).
+- **Pre-existing empty collections (`[]`)**: `multiple: true` fields indexed
+  as `[]` now write a `value_type: "empty"` presence marker row in
+  `active_search_ar_field_values` (no migration needed). Documents indexed
+  before this change with `[]` values must be reindexed for
+  `filter(field: nil)` / `reject(field: nil)` to distinguish them from `nil`.
 - **MySQL column limits:** `active_search_ar_terms.term` is `VARCHAR(255)` (to
   stay within InnoDB unique index key limits under `utf8mb4`), so very long
   tokens (such as long URLs or hashes) will fail on MySQL strict mode. On

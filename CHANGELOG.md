@@ -2,6 +2,38 @@
 
 All notable changes to `active_search-active_record` are documented in this file.
 
+## Unreleased
+
+### Fixes
+
+- **Scalar `datetime` equality filters**: replaced `Array(...)` with
+  `Array.wrap(...)` in both `Adapter::QueryBuilding#condition_match?` and
+  `Adapter::Writing#field_values_for` so `Time` values are not expanded via
+  `Time#to_a` (fixes scalar `datetime` equality filters and scalar `Time`
+  writes to `multiple: true` `datetime` fields).
+- **Missing-value filters on `boolean: false`**: fixed
+  `condition_match?` to check presence without `Enumerable#any?` on `[false]`,
+  so `filter(field: nil)` excludes `false` documents and `reject(field: nil)`
+  keeps them.
+- **Zero-token non-empty queries**: tracked query presence on
+  `Adapter::QueryPlan` (`has_query`) so non-empty queries that yield zero
+  tokens (e.g. `"???"`, `'""'`, `"*"`, `"+++"`) return zero matches instead of
+  every document in the index.
+- **Non-Latin, non-CJK Unicode tokenization and highlighting**: broadened
+  `Tokenizer` word runs and `Highlighting#mark_matches` boundaries from
+  `\p{Latin}` to non-CJK Unicode letters, combining marks, and digits
+  (excluding Japanese non-script marks such as `ー` U+30FC), enabling scripts
+  such as Cyrillic, Greek, Arabic, Hebrew, Devanagari, and Thai.
+- **BM25 length normalization (`avgdl`)**: keyed `average_lengths` by String
+  field name to match `score_documents` lookups on posting field names instead
+  of falling back to `1.0` and inverting rankings.
+- **Empty `[]` collections on `multiple: true` fields**: stored a presence
+  marker row (`value_type: "empty"`) in `active_search_ar_field_values` when a
+  `multiple: true` field is indexed as `[]`, so `filter(field: nil)` excludes
+  `[]` documents and `reject(field: nil)` keeps them while `hit.fields` stays
+  `[]`. No schema migration is required (reindex existing documents that have
+  `[]` if you need missing-value filters to distinguish them from `nil`).
+
 ## 0.2.1 (alpha) - 2026-12-20
 
 Alpha patch release widening `required_ruby_version` to match upstream
