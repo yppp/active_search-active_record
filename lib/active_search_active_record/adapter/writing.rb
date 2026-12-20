@@ -360,7 +360,7 @@ module ActiveSearchActiveRecord
           value = document.data[field.name]
           next if value.nil?
 
-          field_values = field.multiple? ? Array(value) : [ value ]
+          field_values = field.multiple? ? Array.wrap(value) : [ value ]
           field_values.each do |element|
             values << {
               document_row_id: row_id,

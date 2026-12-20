@@ -284,7 +284,7 @@ module ActiveSearchActiveRecord
         matched = if condition.value.is_a?(Range)
           values&.any? { |value| range_match?(value, condition.value) } || false
         else
-          expected = Array(condition.value)
+          expected = Array.wrap(condition.value)
           values&.any? { |value| expected.any? { |candidate| value == candidate } } || false
         end
         matched = true if condition.include_missing? && (values.nil? || values.empty?)

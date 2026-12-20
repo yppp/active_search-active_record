@@ -14,6 +14,7 @@ class AdapterTest < ActiveSearchActiveRecordTest
       datetime :published_at
       integer :tag_ids, multiple: true
       string :labels, multiple: true
+      datetime :seen_at, multiple: true
     end
     @adapter = ActiveSearchActiveRecord::Adapter.new
   end
@@ -123,6 +124,28 @@ class AdapterTest < ActiveSearchActiveRecordTest
     @adapter.remove(@index, "1")
     assert_equal 0, search("Ruby")[:total]
     assert_equal 0, ActiveSearchActiveRecord::Models::Term.find_by(term: "ruby").document_frequency
+  end
+
+  test "scalar datetime equality filters match scalar and multiple fields" do
+    t1 = Time.utc(2026, 3, 1, 12, 0, 0, 123_456)
+    t2 = Time.utc(2026, 4, 1, 12, 0, 0)
+    index_document("1", title: "Doc 1", published_at: t1, seen_at: [ t1, t2 ])
+    index_document("2", title: "Doc 2", published_at: t2, seen_at: t2)
+
+    by_scalar = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :published_at, value: t1)
+    ]))
+    assert_equal [ "1" ], by_scalar[:results].map { |row| row[:id] }
+
+    by_multiple_array = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :seen_at, value: t1)
+    ]))
+    assert_equal [ "1" ], by_multiple_array[:results].map { |row| row[:id] }
+
+    by_multiple_scalar_write = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :seen_at, value: t2)
+    ]))
+    assert_equal %w[1 2], by_multiple_scalar_write[:results].map { |row| row[:id] }.sort
   end
 
   test "filters support equality IN ranges missing and reject" do
