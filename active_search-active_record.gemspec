@@ -16,7 +16,7 @@ Gem::Specification.new do |spec|
   spec.metadata["bug_tracker_uri"] = "#{spec.homepage}/issues"
   spec.metadata["rubygems_mfa_required"] = "true"
 
-  spec.required_ruby_version = ">= 3.3"
+  spec.required_ruby_version = ">= 3.2"
   spec.add_dependency "activerecord", ">= 8.1"
   spec.add_dependency "rails-active_search", ">= 0.1.0", "< 1.0"
 
