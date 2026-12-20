@@ -21,7 +21,8 @@ module ActiveSearchActiveRecord
         averages = average_lengths(plan.index_name, plan.fields, stats: stats)
         count = stats[:document_count]
         idf_by_id = term_rows.to_h do |term_id, _term, document_frequency|
-          [ term_id, Math.log(1 + ((count - document_frequency + 0.5) / (document_frequency + 0.5))) ]
+          effective_count = [ count, document_frequency ].max
+          [ term_id, Math.log(1 + ((effective_count - document_frequency + 0.5) / (document_frequency + 0.5))) ]
         end
         lengths = documents.to_h do |document|
           json = document[:field_lengths_json]

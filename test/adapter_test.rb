@@ -693,6 +693,26 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_in_delta scores["1"], scores["2"], 1e-9
   end
 
+  test "BM25 IDF stays non-negative and preserves TF ordering when document_frequency exceeds document_count (U-3)" do
+    index_document("low", title: "ruby", content: "alpha beta gamma delta")
+    index_document("high", title: "ruby ruby ruby", content: "alpha beta")
+
+    # Simulate drifted stats (e.g. concurrent delete between term and stat queries).
+    ActiveSearchActiveRecord::Models::IndexStat.find_by!(
+      index_name: @index.index_name.to_s,
+      field: ActiveSearchActiveRecord::Adapter::DOCUMENT_COUNT_FIELD
+    ).update_columns(document_count: 1)
+    ActiveSearchActiveRecord::Models::Term.find_by!(
+      index_name: @index.index_name.to_s,
+      term: "ruby"
+    ).update_columns(document_frequency: 5)
+
+    results = search("ruby")[:results]
+    assert_equal %w[high low], results.map { |row| row[:id] }
+    assert_operator results.first[:score], :>, results.last[:score]
+    assert_operator results.last[:score], :>=, 0.0
+  end
+
   test "missing sort values sort last on both asc and desc" do
     index_document("1", title: "Ruby", account_id: 5)
     index_document("2", title: "Ruby")
