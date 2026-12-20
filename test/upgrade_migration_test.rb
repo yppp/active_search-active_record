@@ -122,7 +122,114 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     connection.schema_cache.clear!
   end
 
+  test "schema upgrade migration widens MySQL text columns to MEDIUMTEXT idempotently and is a no-op elsewhere" do
+    connection = ActiveRecord::Base.connection
+    schema_migration = load_schema_upgrade_migration_class
+
+    if connection.adapter_name.match?(/mysql/i)
+      verify_mysql_mediumtext_upgrade(connection, schema_migration)
+    else
+      verify_non_mysql_text_noop(connection, schema_migration)
+    end
+  end
+
   private
+
+  def column_for(connection, table, column)
+    connection.columns(table).find { |col| col.name == column.to_s }
+  end
+
+  def verify_mysql_mediumtext_upgrade(connection, schema_migration)
+    targets = schema_migration::MEDIUMTEXT_COLUMNS
+    targets.each do |table, column|
+      col = column_for(connection, table, column)
+      connection.change_column table, column, :text, limit: schema_migration::TEXT_LIMIT, null: col.null
+    end
+    connection.schema_cache.clear!
+
+    targets.each do |table, column|
+      assert_equal schema_migration::TEXT_LIMIT, column_for(connection, table, column).limit
+    end
+
+    # Confirm a >64 KB document (both fields_json and positions_json) fails on plain TEXT under MySQL strict mode.
+    large_content = ("alpha " * 13_500).strip
+    assert_raises(ActiveSearch::AdapterError) do
+      @adapter.add(@index, document(id: "big-fail", data: { title: "Large", content: large_content }, definition: @index.definition))
+    end
+
+    run_migration(:up, schema_migration)
+    connection.schema_cache.clear!
+    targets.each do |table, column|
+      assert_equal schema_migration::MEDIUMTEXT_LIMIT, column_for(connection, table, column).limit
+    end
+
+    # Idempotent second run.
+    run_migration(:up, schema_migration)
+    connection.schema_cache.clear!
+    targets.each do |table, column|
+      assert_equal schema_migration::MEDIUMTEXT_LIMIT, column_for(connection, table, column).limit
+    end
+
+    # A >64 KB document now indexes and searches cleanly.
+    @adapter.add(@index, document(id: "big-ok", data: { title: "Large", content: large_content }, definition: @index.definition))
+    assert_equal [ "big-ok" ], @adapter.search(@index, ActiveSearch::QueryContext.new(query: "large"))[:results].map { |row| row[:id] }
+
+    # Rollback refuses to shrink while a row exceeds 64 KB.
+    assert_raises(ActiveRecord::IrreversibleMigration) { run_migration(:down, schema_migration) }
+
+    # Once oversized rows are gone, rollback reverts back to TEXT cleanly.
+    @adapter.remove(@index, "big-ok")
+    run_migration(:down, schema_migration)
+    connection.schema_cache.clear!
+    targets.each do |table, column|
+      assert_equal schema_migration::TEXT_LIMIT, column_for(connection, table, column).limit
+    end
+
+    run_migration(:up, schema_migration)
+    connection.schema_cache.clear!
+    targets.each do |table, column|
+      assert_equal schema_migration::MEDIUMTEXT_LIMIT, column_for(connection, table, column).limit
+    end
+  ensure
+    targets.each do |table, column|
+      col = column_for(connection, table, column)
+      if col && col.limit != schema_migration::MEDIUMTEXT_LIMIT
+        connection.change_column table, column, :text, limit: schema_migration::MEDIUMTEXT_LIMIT, null: col.null
+      end
+    end
+    connection.schema_cache.clear!
+  end
+
+  def verify_non_mysql_text_noop(connection, schema_migration)
+    targets = schema_migration::MEDIUMTEXT_COLUMNS
+    before = targets.to_h { |table, col| [ [ table, col ], column_for(connection, table, col) ] }
+
+    run_migration(:up, schema_migration)
+    connection.schema_cache.clear!
+    targets.each do |table, col|
+      after_up = column_for(connection, table, col)
+      assert_equal before[[ table, col ]].type, after_up.type
+      if before[[ table, col ]].limit.nil?
+        assert_nil after_up.limit
+      else
+        assert_equal before[[ table, col ]].limit, after_up.limit
+      end
+    end
+
+    run_migration(:down, schema_migration)
+    connection.schema_cache.clear!
+    targets.each do |table, col|
+      after_down = column_for(connection, table, col)
+      assert_equal before[[ table, col ]].type, after_down.type
+      if before[[ table, col ]].limit.nil?
+        assert_nil after_down.limit
+      else
+        assert_equal before[[ table, col ]].limit, after_down.limit
+      end
+    end
+    run_migration(:up, schema_migration)
+    connection.schema_cache.clear!
+  end
 
   def load_upgrade_migration_class
     unless defined?(UseUtf8mb4BinCollationForActiveSearchArTerms)

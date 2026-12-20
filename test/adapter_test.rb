@@ -217,11 +217,12 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_match(/active_search_ar_documents/, error.message)
     assert_match(/rails generate active_search_active_record:install/, error.message)
   ensure
+    text_options = ActiveRecord::Base.connection.adapter_name.match?(/mysql/i) ? { limit: 16_777_215 } : {}
     ActiveRecord::Base.connection.create_table :active_search_ar_documents do |t|
       t.string :index_name, null: false
       t.string :document_id, null: false
-      t.text :fields_json
-      t.text :field_lengths_json
+      t.text :fields_json, **text_options
+      t.text :field_lengths_json, **text_options
       t.timestamps
     end
     ActiveRecord::Base.connection.add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
@@ -367,11 +368,12 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_raises(ActiveSearch::AdapterError) { @adapter.drop_index(@index) }
   ensure
     unless ActiveRecord::Base.connection.data_source_exists?(:active_search_ar_documents)
+      text_options = ActiveRecord::Base.connection.adapter_name.match?(/mysql/i) ? { limit: 16_777_215 } : {}
       ActiveRecord::Base.connection.create_table :active_search_ar_documents do |t|
         t.string :index_name, null: false
         t.string :document_id, null: false
-        t.text :fields_json
-        t.text :field_lengths_json
+        t.text :fields_json, **text_options
+        t.text :field_lengths_json, **text_options
         t.timestamps
       end
       ActiveRecord::Base.connection.add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true

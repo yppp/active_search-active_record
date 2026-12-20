@@ -40,11 +40,14 @@ end
 
 def define_asar_test_schema!
   ActiveRecord::Schema.define do
+    mysql = connection.adapter_name.match?(/mysql/i)
+    text_options = mysql ? { limit: 16_777_215 } : {}
+
     create_table :active_search_ar_documents, force: true do |t|
       t.string :index_name, null: false
       t.string :document_id, null: false
-      t.text :fields_json
-      t.text :field_lengths_json
+      t.text :fields_json, **text_options
+      t.text :field_lengths_json, **text_options
       t.timestamps
     end
     add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
@@ -52,7 +55,7 @@ def define_asar_test_schema!
     create_table :active_search_ar_terms, force: true do |t|
       t.string :index_name, null: false
       term_options = { null: false }
-      term_options[:collation] = "utf8mb4_bin" if connection.adapter_name.match?(/mysql/i)
+      term_options[:collation] = "utf8mb4_bin" if mysql
       t.string :term, **term_options
       t.integer :document_frequency, null: false, default: 0
     end
@@ -63,7 +66,7 @@ def define_asar_test_schema!
       t.bigint :document_row_id, null: false
       t.string :field, null: false
       t.integer :term_frequency, null: false
-      t.text :positions_json
+      t.text :positions_json, **text_options
     end
     add_index :active_search_ar_postings, [ :term_id, :document_row_id, :field ], unique: true
     add_index :active_search_ar_postings, :document_row_id

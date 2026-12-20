@@ -24,12 +24,22 @@ class UpgradeActiveSearchActiveRecordSchema < ActiveRecord::Migration[8.1]
     idx_active_search_ar_values_datetime
   ].freeze
 
+  MEDIUMTEXT_LIMIT = 16_777_215
+  TEXT_LIMIT = 65_535
+  MEDIUMTEXT_COLUMNS = [
+    [ :active_search_ar_documents, :fields_json ],
+    [ :active_search_ar_documents, :field_lengths_json ],
+    [ :active_search_ar_postings, :positions_json ]
+  ].freeze
+
   def up
     upgrade_field_value_indexes
     upgrade_index_stats
+    upgrade_mysql_text_columns
   end
 
   def down
+    downgrade_mysql_text_columns
     downgrade_index_stats
     downgrade_field_value_indexes
   end
@@ -144,5 +154,40 @@ class UpgradeActiveSearchActiveRecordSchema < ActiveRecord::Migration[8.1]
 
   def downgrade_index_stats
     drop_table INDEX_STATS_TABLE if table_exists?(INDEX_STATS_TABLE)
+  end
+
+  def upgrade_mysql_text_columns
+    return unless connection.adapter_name.match?(/mysql/i)
+
+    MEDIUMTEXT_COLUMNS.each do |table, column|
+      next unless table_exists?(table)
+
+      col = connection.columns(table).find { |c| c.name == column.to_s }
+      next unless col
+      next if col.limit && col.limit >= MEDIUMTEXT_LIMIT
+
+      change_column table, column, :text, limit: MEDIUMTEXT_LIMIT, null: col.null
+    end
+  end
+
+  def downgrade_mysql_text_columns
+    return unless connection.adapter_name.match?(/mysql/i)
+
+    MEDIUMTEXT_COLUMNS.each do |table, column|
+      next unless table_exists?(table)
+
+      col = connection.columns(table).find { |c| c.name == column.to_s }
+      next unless col && col.limit == MEDIUMTEXT_LIMIT
+
+      quoted_table = connection.quote_table_name(table)
+      quoted_column = connection.quote_column_name(column)
+      max_bytes = connection.select_value("SELECT MAX(OCTET_LENGTH(#{quoted_column})) FROM #{quoted_table}").to_i
+      if max_bytes > TEXT_LIMIT
+        raise ActiveRecord::IrreversibleMigration,
+          "Cannot shrink #{table}.#{column} from MEDIUMTEXT to TEXT: existing row is #{max_bytes} bytes (> #{TEXT_LIMIT})."
+      end
+
+      change_column table, column, :text, limit: TEXT_LIMIT, null: col.null
+    end
   end
 end

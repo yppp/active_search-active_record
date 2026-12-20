@@ -30,6 +30,7 @@ class DummyIntegrationTest < ActiveSupport::TestCase
     assert migration, output
     assert_match(/create_table :active_search_ar_documents/, File.read(migration))
     assert_match(/create_table :active_search_ar_field_values/, File.read(migration))
+    assert_match(/limit: 16_777_215/, File.read(migration))
   ensure
     generated = Dir[File.join(ROOT, "db", "migrate", "*_create_active_search_active_record_tables.rb")]
     (generated - Array(existing)).each { |path| FileUtils.rm_f(path) }
@@ -58,6 +59,7 @@ class DummyIntegrationTest < ActiveSupport::TestCase
     schema_content = File.read(schema_migration)
     assert_match(/class UpgradeActiveSearchActiveRecordSchema/, schema_content)
     assert_match(/idx_active_search_ar_values_document_field/, schema_content)
+    assert_match(/16_777_215/, schema_content)
   ensure
     (Dir[File.join(ROOT, "db", "migrate", "*_use_utf8mb4_bin_collation_for_active_search_ar_terms.rb")] - Array(existing_collation)).each { |path| FileUtils.rm_f(path) }
     (Dir[File.join(ROOT, "db", "migrate", "*_upgrade_active_search_active_record_schema.rb")] - Array(existing_schema)).each { |path| FileUtils.rm_f(path) }

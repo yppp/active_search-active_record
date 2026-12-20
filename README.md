@@ -39,9 +39,10 @@ bin/rails db:migrate
 ```
 
 On MySQL, fresh installs created by the install generator automatically set
-`collation: "utf8mb4_bin"` on `active_search_ar_terms.term` so kana and
-accented variants (such as `か`/`が` and `café`/`cafe`) do not collide in the
-unique term index.
+`collation: "utf8mb4_bin"` on `active_search_ar_terms.term` (so kana and
+accented variants such as `か`/`が` and `café`/`cafe` do not collide in the
+unique term index) and `limit: 16_777_215` (`MEDIUMTEXT`) on `fields_json`,
+`field_lengths_json`, and `positions_json`.
 
 ## Configuration
 
@@ -251,11 +252,14 @@ with a native full-text engine.
 - **Non-Latin, non-CJK scripts** (such as Cyrillic, Arabic, Greek, and Thai)
   currently produce no tokens and will not match text queries.
 - **MySQL column limits:** `active_search_ar_terms.term` is `VARCHAR(255)` (to
-  stay within InnoDB unique index key limits under `utf8mb4`), and
-  `fields_json`, `field_lengths_json`, and `positions_json` use `TEXT`
-  (65,535 bytes on MySQL strict mode). Very long tokens (such as long URLs or
-  hashes) or documents/position lists exceeding 64 KB will fail on MySQL strict
-  mode unless widened in your migration.
+  stay within InnoDB unique index key limits under `utf8mb4`), so very long
+  tokens (such as long URLs or hashes) will fail on MySQL strict mode. On
+  MySQL, fresh installs and `active_search_active_record:upgrade` define
+  `fields_json`, `field_lengths_json`, and `positions_json` as `MEDIUMTEXT`
+  (`limit: 16_777_215`, ~16 MB); payloads exceeding 16 MB require widening
+  further to `LONGTEXT` in your migration. Existing 0.1.0 MySQL installs that
+  still have `TEXT` (65,535 bytes) should run
+  `bin/rails generate active_search_active_record:upgrade` and migrate.
 - Routing values are accepted but ignored. All indexes share the same tables;
   a declared route field still acts as an ordinary filter.
 - The adapter uses `ActiveSearchActiveRecord::Models::Base` for all queries,
