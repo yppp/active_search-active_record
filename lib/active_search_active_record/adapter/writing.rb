@@ -143,10 +143,22 @@ module ActiveSearchActiveRecord
         else
           # Across multiple chunks, resolve primary keys first and lock in global id order
           # so chunk boundaries cannot invert row-lock order when document_id != id order.
-          row_ids = pluck_in_chunks(
+          resolved = pluck_in_chunks(
             Models::Document.where(index_name: index_name),
-            :document_id, ids, :id
-          ).uniq.sort
+            :document_id, ids, :document_id, :id
+          ).to_h
+          missing = ids - resolved.keys
+          if missing.any?
+            # Re-read missing document_ids with a locking read so REPEATABLE READ snapshots
+            # (e.g. MySQL) observe rows committed concurrently by another writer.
+            resolved.merge!(
+              pluck_in_chunks(
+                Models::Document.where(index_name: index_name).order(:id).lock,
+                :document_id, missing, :document_id, :id
+              ).to_h
+            )
+          end
+          row_ids = resolved.values.uniq.sort
           return [] if row_ids.empty?
 
           pluck_in_chunks(

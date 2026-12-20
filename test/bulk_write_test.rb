@@ -128,6 +128,56 @@ class BulkWriteTest < ActiveSearchActiveRecordTest
     @adapter.singleton_class.remove_method(:pluck_in_chunks) if @adapter.singleton_class.method_defined?(:pluck_in_chunks, false)
   end
 
+  test "lock_document_rows re-reads missing document_ids with a lock across chunks (U-2)" do
+    %w[a b c d].each do |doc_id|
+      @adapter.add(@index, document(doc_id, { title: "Ruby", content: doc_id }))
+    end
+    @adapter.define_singleton_method(:query_chunk_size) { 2 }
+
+    id_by_doc_id = ActiveSearchActiveRecord::Models::Document.pluck(:document_id, :id).to_h
+    expected_sorted_ids = id_by_doc_id.values.sort
+    calls = []
+    original_pluck = @adapter.method(:pluck_in_chunks)
+    @adapter.define_singleton_method(:pluck_in_chunks) do |scope, column, values, *pluck_columns|
+      locked = !!scope.lock_value
+      calls << [ column, locked, values.to_a ]
+      result = original_pluck.call(scope, column, values, *pluck_columns)
+      if column == :document_id && !locked
+        # Simulate a REPEATABLE READ snapshot missing a concurrently committed row.
+        result.reject { |doc_id, _id| doc_id == "d" }
+      else
+        result
+      end
+    end
+
+    rows = @adapter.send(:lock_document_rows, @index.index_name.to_s, %w[a b c d])
+    assert_equal [ [ :document_id, true, [ "d" ] ] ],
+      calls.select { |col, locked, _vals| col == :document_id && locked }
+    assert_equal expected_sorted_ids, rows.map(&:first)
+    assert_equal [ :id, true, expected_sorted_ids ],
+      calls.find { |col, locked, _vals| col == :id && locked }
+
+    # Also verify snapshot missing all rows still resolves via locking re-read.
+    calls.clear
+    @adapter.define_singleton_method(:pluck_in_chunks) do |scope, column, values, *pluck_columns|
+      locked = !!scope.lock_value
+      calls << [ column, locked, values.to_a ]
+      if column == :document_id && !locked
+        []
+      else
+        original_pluck.call(scope, column, values, *pluck_columns)
+      end
+    end
+
+    all_rows = @adapter.send(:lock_document_rows, @index.index_name.to_s, %w[a b c d])
+    assert_equal [ [ :document_id, true, %w[a b c d] ] ],
+      calls.select { |col, locked, _vals| col == :document_id && locked }
+    assert_equal expected_sorted_ids, all_rows.map(&:first)
+  ensure
+    @adapter.singleton_class.remove_method(:query_chunk_size) if @adapter.singleton_class.method_defined?(:query_chunk_size, false)
+    @adapter.singleton_class.remove_method(:pluck_in_chunks) if @adapter.singleton_class.method_defined?(:pluck_in_chunks, false)
+  end
+
   test "flush locks all documents before consolidating term and index stat deltas once (F11)" do
     @adapter.add(@index, document("1", { title: "Ruby", content: "Old" }))
     events = []
