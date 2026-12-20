@@ -15,6 +15,20 @@ module ActiveSearchActiveRecord
         new.tokenize(text)
       end
 
+      def tokenize_elements(elements)
+        tokenizer = new
+        tokens = []
+        offset = 0
+        elements.each do |element|
+          next unless element.is_a?(String)
+
+          element_tokens, end_position = tokenizer.tokenize_from(element, offset: offset)
+          tokens.concat(element_tokens)
+          offset = end_position + 1
+        end
+        tokens
+      end
+
       def query_units(text)
         new.query_units(text)
       end
@@ -30,8 +44,12 @@ module ActiveSearchActiveRecord
     end
 
     def tokenize(text)
+      tokenize_from(text, offset: 0).first
+    end
+
+    def tokenize_from(text, offset: 0)
       tokens = []
-      position = 0
+      position = offset
 
       scan_runs(normalize(text)) do |run, kind|
         case kind
@@ -40,17 +58,17 @@ module ActiveSearchActiveRecord
           position += 1
         when :cjk
           characters = run.each_char.to_a
-          characters.each_with_index do |character, offset|
-            tokens << Token.new(term: character, position: position + offset)
+          characters.each_with_index do |character, char_offset|
+            tokens << Token.new(term: character, position: position + char_offset)
           end
-          characters.each_cons(2).with_index do |(left, right), offset|
-            tokens << Token.new(term: left + right, position: position + offset)
+          characters.each_cons(2).with_index do |(left, right), char_offset|
+            tokens << Token.new(term: left + right, position: position + char_offset)
           end
           position += characters.length
         end
       end
 
-      tokens
+      [ tokens, position ]
     end
 
     # Query units describe what a query asks for. A CJK run of one character uses its unigram;

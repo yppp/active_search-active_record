@@ -231,6 +231,79 @@ class AdapterTest < ActiveSearchActiveRecordTest
     ]))[:total]
   end
 
+  test "text fields accept Array of String with position gaps so phrases do not span elements" do
+    opts = ActiveSearch::Highlighting::Options.new(true)
+    # Bypass ActiveSearch::Document#cast_data! (rails-active_search 0.1.0 restricts multiple: true
+    # to integer/string/datetime and validates scalar text fields) to exercise adapter-level F6 support.
+    raw_doc = Struct.new(:id, :data, :definition, :search_fields) do
+      def narrow_to(_definition) = self
+    end
+    @adapter.add(@index, raw_doc.new("1", { title: "doc1", content: [ "ruby programming", "rails guide" ] }, @index.definition, @index.definition.search_fields))
+    @adapter.add(@index, raw_doc.new("2", { title: "doc2", content: [ "ruby", "ruby rails" ] }, @index.definition, @index.definition.search_fields))
+    @adapter.add(@index, raw_doc.new("3", { title: "doc3", content: [ "全文", "検索" ] }, @index.definition, @index.definition.search_fields))
+
+    assert_equal %w[1 2], search("ruby", fields: [ :content ])[:results].map { |row| row[:id] }.sort
+    assert_equal [ "1" ], search('"ruby programming"', fields: [ :content ])[:results].map { |row| row[:id] }
+    assert_equal [ "2" ], search('"ruby rails"', fields: [ :content ])[:results].map { |row| row[:id] }
+    assert_equal 0, search('"programming rails"', fields: [ :content ])[:total]
+    assert_equal 0, search('"全文 検索"', fields: [ :content ])[:total]
+    assert_equal [ "3" ], search("全文 検索", fields: [ :content ])[:results].map { |row| row[:id] }
+
+    # Phrase highlighting respects element boundaries and position gaps.
+    hl_doc2 = search('"ruby rails"', fields: [ :content ], highlight_opts: opts)[:results].first[:highlights]
+    assert_equal "ruby <mark>ruby</mark> <mark>rails</mark>", hl_doc2[:content]
+
+    # Length counts real tokens, not virtual gaps.
+    doc1 = ActiveSearchActiveRecord::Models::Document.find_by!(document_id: "1")
+    assert_equal 4, JSON.parse(doc1.field_lengths_json)["content"]
+  end
+
+  test "nil elements inside multiple fields are dropped rather than coerced or raising" do
+    # Bypass ActiveSearch::Document#cast_data! (rails-active_search 0.1.0 rejects nil elements
+    # inside multiple arrays) to exercise adapter-level F7 defenses directly.
+    raw_doc = Struct.new(:id, :data, :definition, :search_fields) do
+      def narrow_to(_definition) = self
+    end
+    @adapter.add(@index, raw_doc.new(
+      "1",
+      { title: "nils", labels: [ "a", nil ], tag_ids: [ 1, nil ], seen_at: [ nil ] },
+      @index.definition,
+      @index.definition.search_fields
+    ))
+    doc = ActiveSearchActiveRecord::Models::Document.find_by!(document_id: "1")
+    rows = ActiveSearchActiveRecord::Models::FieldValue.where(document_row_id: doc.id)
+
+    assert_equal [ "a" ], rows.where(field: "labels").pluck(:string_value)
+    assert_equal [ 1 ], rows.where(field: "tag_ids").pluck(:integer_value)
+    assert_equal [ ActiveSearchActiveRecord::Adapter::EMPTY_COLLECTION_VALUE_TYPE ],
+      rows.where(field: "seen_at").pluck(:value_type)
+
+    # Filtering for missing seen_at excludes [nil] (compacted to present empty collection).
+    missing_seen = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :seen_at, value: nil, include_missing: true)
+    ]))
+    assert_equal [], missing_seen[:results].map { |row| row[:id] }
+
+    # Labels with nil do not spuriously match "".
+    empty_string_labels = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :labels, value: "")
+    ]))
+    assert_equal [], empty_string_labels[:results].map { |row| row[:id] }
+
+    # Also verify boolean/date multiple field definitions directly via field_values_for.
+    fake_field = Struct.new(:name, :type, :multiple?)
+    fake_def = Struct.new(:fields).new([
+      fake_field.new(:flags, :boolean, true),
+      fake_field.new(:dates, :date, true)
+    ])
+    fake_doc = Struct.new(:definition, :data).new(fake_def, { flags: [ true, nil ], dates: [ nil ] })
+    generated = @adapter.send(:field_values_for, 99, fake_doc)
+    flags_rows = generated.select { |r| r[:field] == "flags" }
+    dates_rows = generated.select { |r| r[:field] == "dates" }
+    assert_equal [ true ], flags_rows.map { |r| r[:boolean_value] }
+    assert_equal [ ActiveSearchActiveRecord::Adapter::EMPTY_COLLECTION_VALUE_TYPE ], dates_rows.map { |r| r[:value_type] }
+  end
+
   test "empty collections on multiple fields are treated as present rather than missing" do
     index_document("1", title: "Populated", tag_ids: [ 1, 50 ], labels: [ "urgent" ])
     index_document("2", title: "Empty", tag_ids: [], labels: [])

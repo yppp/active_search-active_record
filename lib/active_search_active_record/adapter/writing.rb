@@ -141,9 +141,15 @@ module ActiveSearchActiveRecord
           end
           document.search_fields.each do |field|
             value = document.data[field]
-            next unless value.is_a?(String)
+            tokens = if value.is_a?(String)
+              Tokenizer.tokenize(value)
+            elsif value.is_a?(Array)
+              Tokenizer.tokenize_elements(value)
+            else
+              next
+            end
+            next if tokens.empty?
 
-            tokens = Tokenizer.tokenize(value)
             tokens.group_by(&:term).each do |term_text, postings|
               new_terms << term_text
               new_doc_terms << [ term_text, row_id ]
@@ -360,7 +366,7 @@ module ActiveSearchActiveRecord
           value = document.data[field.name]
           next if value.nil?
 
-          field_values = field.multiple? ? Array.wrap(value) : [ value ]
+          field_values = field.multiple? ? Array.wrap(value).compact : [ value ]
           if field.multiple? && field_values.empty?
             values << {
               document_row_id: row_id,
@@ -407,7 +413,12 @@ module ActiveSearchActiveRecord
       def field_lengths(document)
         document.search_fields.each_with_object({}) do |field, lengths|
           value = document.data[field]
-          lengths[field.to_s] = Tokenizer.field_length(value) if value.is_a?(String)
+          if value.is_a?(String)
+            lengths[field.to_s] = Tokenizer.field_length(value)
+          elsif value.is_a?(Array)
+            elements = value.select { |item| item.is_a?(String) }
+            lengths[field.to_s] = elements.sum { |element| Tokenizer.field_length(element) } unless elements.empty?
+          end
         end
       end
 

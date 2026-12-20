@@ -12,20 +12,38 @@ module ActiveSearchActiveRecord
 
         fields.each_with_object({}) do |field, highlights|
           text = document_fields[field.to_sym]
-          next unless text.is_a?(String)
-
           matched_terms = matched_terms_map[[ document[:id], field.to_s ]]
           next if matched_terms.nil? || matched_terms.empty?
 
-          marked = if matched_terms.is_a?(Hash)
-            mark_matches(text, nil, term_positions: matched_terms)
+          marked = if text.is_a?(String)
+            mark_field_text(text, matched_terms)
+          elsif text.is_a?(Array)
+            offset = 0
+            parts = []
+            text.each do |element|
+              next unless element.is_a?(String)
+
+              parts << mark_field_text(element, matched_terms, start_position: offset)
+              offset += Tokenizer.field_length(element) + 1
+            end
+            next if parts.empty?
+
+            parts.join(" ")
           else
-            mark_matches(text, matched_terms)
+            next
           end
           field_options = plan.highlight_opts.for_field(field.to_sym)
           marked = snippet(marked, field_options) if field_options.snippet?
           fragment = ActiveSearch::Highlighting.fragment(marked, field_options)
           highlights[field.to_sym] = fragment if fragment
+        end
+      end
+
+      def mark_field_text(text, matched_terms, start_position: 0)
+        if matched_terms.is_a?(Hash)
+          mark_matches(text, nil, term_positions: matched_terms, start_position: start_position)
+        else
+          mark_matches(text, matched_terms, start_position: start_position)
         end
       end
 
