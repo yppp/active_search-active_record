@@ -3,12 +3,18 @@ module ActiveSearchActiveRecord
     Token = Data.define(:term, :position)
 
     CJK = /[\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}]/
+    VARIATION_SELECTOR = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/
     # Exclude CJK scripts and Japanese non-script letter/mark codepoints (e.g. U+30FC "ー",
     # combining dakuten/handakuten U+3099/U+309A, and iteration marks) so they do not become
-    # standalone word tokens.
-    NON_CJK_WORD_CHAR = /[\p{L}\p{M}\p{Nd}&&[^\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}\u3006\u302A-\u302D\u3031-\u3035\u303C\u3099\u309A\u30FC]]/
+    # standalone word tokens. Combining marks only join a token when attached to a base
+    # character; variation selectors are stripped inside non-emoji CJK runs and excluded from
+    # non-CJK words (emoji clusters preserve their variation selectors separately).
+    NON_CJK_BASE_CHAR = /[\p{L}\p{Nd}&&[^\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}\u3006\u3031-\u3035\u303C\u30FC]]/
+    NON_CJK_MARK = /[\p{M}&&[^\u302A-\u302D\u3099\u309A\uFE00-\uFE0F\u{E0100}-\u{E01EF}]]/
+    NON_CJK_WORD_CHAR = /#{NON_CJK_BASE_CHAR}#{NON_CJK_MARK}*/
+    CJK_RUN = /#{CJK}(?:#{VARIATION_SELECTOR}*#{CJK})*/
     WORD_RUN = /#{NON_CJK_WORD_CHAR}+(?:[._-]#{NON_CJK_WORD_CHAR}+)*/
-    RUN_PATTERN = /(?<cjk>[\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}]+)|(?<word>#{WORD_RUN})/
+    RUN_PATTERN = /(?<cjk>#{CJK_RUN})|(?<word>#{WORD_RUN})/
     EMOJI_PICTOGRAPHIC = /\p{Extended_Pictographic}/
     EMOJI_PROPERTY = /\p{Emoji}/
     EMOJI_FLAG = /\A\p{Regional_Indicator}{2}\z/
@@ -164,7 +170,8 @@ module ActiveSearchActiveRecord
       buffer.scan(RUN_PATTERN) do |cjk, latin|
         match_start, match_end = Regexp.last_match.offset(0)
         if cjk
-          yield cjk, :cjk, buffer_start + match_start, buffer_start + match_end
+          cleaned = cjk.match?(VARIATION_SELECTOR) ? cjk.gsub(VARIATION_SELECTOR, "") : cjk
+          yield cleaned, :cjk, buffer_start + match_start, buffer_start + match_end
         else
           yield latin, :latin, buffer_start + match_start, buffer_start + match_end
         end

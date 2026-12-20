@@ -913,4 +913,37 @@ class AdapterTest < ActiveSearchActiveRecordTest
     kc_fragment = search("1️⃣", highlight_opts: kc_options)[:results].first[:highlights][:content]
     assert_equal "#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}👍🏽<mark>1️⃣</mark>#{ActiveSearch::Highlighting::SNIPPET_ELLIPSIS}", kc_fragment
   end
+
+  test "ignores standalone marks and matches/highlights IVS CJK bigrams without position drift (V-1)" do
+    index_document("1", title: "葛\u{E0100}飾 検索", content: "☀️ ⚠️ ❤️ \u0301abc")
+    opts = ActiveSearch::Highlighting::Options.new(true)
+
+    [ "\uFE0F", "\u0301", "\u{E0100}", "★\uFE0F" ].each do |query|
+      assert_equal 0, search(query)[:total], "expected 0 results for #{query.inspect}"
+    end
+
+    # Normal spelling matches IVS CJK bigram and preserves offsets for following tokens.
+    ivs_res = search("葛飾", highlight_opts: opts)[:results]
+    assert_equal [ "1" ], ivs_res.map { |row| row[:id] }
+    assert_equal "<mark>葛\u{E0100}飾</mark> 検索", ivs_res.first[:highlights][:title]
+
+    single_first = search("葛", highlight_opts: opts)[:results].first[:highlights][:title]
+    assert_equal "<mark>葛\u{E0100}</mark>飾 検索", single_first
+
+    single_second = search("飾", highlight_opts: opts)[:results].first[:highlights][:title]
+    assert_equal "葛\u{E0100}<mark>飾</mark> 検索", single_second
+
+    phrase_after = search('"葛飾 検索"', highlight_opts: opts)[:results]
+    assert_equal [ "1" ], phrase_after.map { |row| row[:id] }
+    assert_equal "<mark>葛\u{E0100}飾</mark> <mark>検索</mark>", phrase_after.first[:highlights][:title]
+
+    # Leading combining mark does not join or highlight with the following word.
+    abc_hl = search("abc", highlight_opts: opts)[:results].first[:highlights][:content]
+    assert_equal "☀️ ⚠️ ❤️ \u0301<mark>abc</mark>", abc_hl
+
+    # field_length ignores IVS selector inside CJK run.
+    row = ActiveSearchActiveRecord::Models::Document.find_by!(document_id: "1")
+    lengths = JSON.parse(row.field_lengths_json)
+    assert_equal 4, lengths["title"]
+  end
 end

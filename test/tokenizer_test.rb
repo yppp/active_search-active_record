@@ -180,4 +180,51 @@ class TokenizerTest < ActiveSearchActiveRecordTest
     assert emoji_then_cjk_prefix.prefix
     assert_equal %w[🔥 全文], emoji_then_cjk_prefix.terms
   end
+
+  test "ignores standalone combining marks and variation selectors while preserving NFD and IVS CJK" do
+    # Standalone marks, non-emoji symbols + VS16, and punctuation + mark yield no tokens.
+    [ "\u0301", "\uFE0F", "\u{E0100}", "\u20E3", "!\u0301", "★\uFE0F", "✓\uFE0F" ].each do |input|
+      assert_empty ActiveSearchActiveRecord::Tokenizer.tokenize(input), "expected no tokens for #{input.inspect}"
+      assert_equal 0, ActiveSearchActiveRecord::Tokenizer.field_length(input)
+      assert_empty ActiveSearchActiveRecord::QueryParser.new.parse(input)
+    end
+
+    # Leading mark before a word does not attach to the word; NFD and base+mark stay intact.
+    assert_equal [ "abc" ], ActiveSearchActiveRecord::Tokenizer.tokenize("\u0301abc").map(&:term)
+    assert_equal %w[foo bar], ActiveSearchActiveRecord::Tokenizer.tokenize("foo-\u0301bar").map(&:term)
+    assert_equal [ "café" ], ActiveSearchActiveRecord::Tokenizer.tokenize("cafe\u0301").map(&:term)
+    assert_equal [ "x\u0301" ], ActiveSearchActiveRecord::Tokenizer.tokenize("x\u0301").map(&:term)
+    assert_equal [ "a\u20E3" ], ActiveSearchActiveRecord::Tokenizer.tokenize("a\u20E3").map(&:term)
+    assert_equal [ "a" ], ActiveSearchActiveRecord::Tokenizer.tokenize("a\uFE0F").map(&:term)
+
+    # Emoji sequences with VS16 stay distinct emoji tokens and never emit bare U+FE0F.
+    [ "❤️", "☀️", "⚠️" ].each do |emoji|
+      tokens = ActiveSearchActiveRecord::Tokenizer.tokenize(emoji)
+      assert_equal [ emoji ], tokens.map(&:term)
+      assert_equal [ 0 ], tokens.map(&:position)
+      assert_equal 1, ActiveSearchActiveRecord::Tokenizer.field_length(emoji)
+    end
+
+    # IVS/SVS variation selectors inside CJK runs do not split bigrams or inflate field_length.
+    ivs = "葛\u{E0100}飾"
+    ivs_tokens = ActiveSearchActiveRecord::Tokenizer.tokenize(ivs)
+    assert_equal [ "葛", "飾", "葛飾" ], ivs_tokens.map(&:term)
+    assert_equal [ 0, 1, 0 ], ivs_tokens.map(&:position)
+    assert_equal 2, ActiveSearchActiveRecord::Tokenizer.field_length(ivs)
+    assert_includes ActiveSearchActiveRecord::Tokenizer.query_terms(ivs), "葛飾"
+
+    svs = "葛\uFE01飾"
+    assert_equal [ "葛", "飾", "葛飾" ], ActiveSearchActiveRecord::Tokenizer.tokenize(svs).map(&:term)
+    assert_equal 2, ActiveSearchActiveRecord::Tokenizer.field_length(svs)
+
+    kana_vs = "あ\uFE00い"
+    assert_equal [ "あ", "い", "あい" ], ActiveSearchActiveRecord::Tokenizer.tokenize(kana_vs).map(&:term)
+    assert_equal 2, ActiveSearchActiveRecord::Tokenizer.field_length(kana_vs)
+
+    # QueryParser prefix detection ignores trailing standalone marks.
+    parser = ActiveSearchActiveRecord::QueryParser.new
+    refute parser.parse("foo!\u0301*").first.prefix
+    assert parser.parse("x\u0301*").first.prefix
+    assert parser.parse("葛\u{E0100}*").first.prefix
+  end
 end

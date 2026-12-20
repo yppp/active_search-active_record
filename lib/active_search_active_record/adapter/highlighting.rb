@@ -224,20 +224,25 @@ module ActiveSearchActiveRecord
         Tokenizer.scan_runs_with_offsets(normalized) do |run, kind, match_start, match_end|
           if kind == :cjk
             chars = run.chars
+            char_indices = if match_end - match_start == chars.length
+              nil
+            else
+              (match_start...match_end).reject { |i| normalized[i].match?(Tokenizer::VARIATION_SELECTOR) }
+            end
             chars.each_with_index do |char, offset|
               spec = lookup[char]
               if spec && (spec == :all || spec.include?(position + offset))
-                idx = match_start + offset
-                intervals << [ raw_starts[idx], raw_ends[idx] ] if idx < raw_starts.length
+                idx = char_indices ? char_indices[offset] : match_start + offset
+                intervals << [ raw_starts[idx], raw_ends[idx] ] if idx && idx < raw_starts.length
               end
             end
             chars.each_cons(2).with_index do |(left, right), offset|
               bigram = left + right
               spec = lookup[bigram]
               if spec && (spec == :all || spec.include?(position + offset))
-                start_idx = match_start + offset
-                end_idx = start_idx + 1
-                intervals << [ raw_starts[start_idx], raw_ends[end_idx] ] if end_idx < raw_starts.length
+                start_idx = char_indices ? char_indices[offset] : match_start + offset
+                end_idx = char_indices ? char_indices[offset + 1] : start_idx + 1
+                intervals << [ raw_starts[start_idx], raw_ends[end_idx] ] if start_idx && end_idx && end_idx < raw_starts.length
               end
             end
             position += chars.length
