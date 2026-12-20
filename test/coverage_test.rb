@@ -106,7 +106,8 @@ class CoverageTest < ActiveSearchActiveRecordTest
 
     averages = reader.send(:average_lengths, index_name, [ :title, :content ])
     assert_in_delta 2.5, averages[:title], 0.001
-    assert_in_delta 1.0, averages[:content], 0.001
+    # Matches pre-stats average_lengths semantics: count=1, sum=0 => 0.0 (BM25 clamps via [average, 1].max).
+    assert_in_delta 0.0, averages[:content], 0.001
 
     writer.remove(@index, "1")
     stats_after = ActiveSearchActiveRecord::Models::IndexStat.where(index_name: index_name).pluck(:field, :document_count, :length_sum)
