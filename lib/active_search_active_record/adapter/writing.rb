@@ -202,6 +202,17 @@ module ActiveSearchActiveRecord
           end
         end
 
+        unexpected_doc_ids = row_ids.keys - doc_ids
+        if unexpected_doc_ids.any? || (row_ids.length < doc_ids.length && locked_rows.length >= doc_ids.length)
+          missing_doc_ids = doc_ids - row_ids.keys
+          detail = unexpected_doc_ids.any? ? " (locked #{unexpected_doc_ids.join(', ')})" : ""
+          raise ActiveRecord::StatementInvalid,
+            "Document ID mismatch for #{missing_doc_ids.join(', ')}#{detail}: " \
+            "possible collation collision on active_search_ar_documents.document_id. " \
+            "On MySQL, ensure document_id uses utf8mb4_bin collation " \
+            "(run `bin/rails generate active_search_active_record:upgrade` and migrate)."
+        end
+
         if row_ids.length < doc_ids.length
           raise ActiveRecord::Deadlocked,
             "Document row was deleted concurrently before lock could be acquired"

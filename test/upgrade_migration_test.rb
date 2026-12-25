@@ -9,6 +9,14 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     "../lib/generators/active_search_active_record/upgrade/templates/upgrade_schema.rb.tt",
     __dir__
   )
+  MYSQL_FLOAT_DOC_ID_TEMPLATE_PATH = File.expand_path(
+    "../lib/generators/active_search_active_record/upgrade/templates/mysql_float_and_document_id.rb.tt",
+    __dir__
+  )
+  INSTALL_TEMPLATE_PATH = File.expand_path(
+    "../lib/generators/active_search_active_record/install/templates/migration.rb.tt",
+    __dir__
+  )
 
   def setup
     super
@@ -227,6 +235,117 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     assert_empty change_calls, "Expected no change_column DDL before all columns pass OCTET_LENGTH check"
   end
 
+  test "install and upgrade generators configure MySQL double float_value and utf8mb4_bin document_id (S1, S2)" do
+    install_source = File.read(INSTALL_TEMPLATE_PATH)
+    assert_includes install_source, "float_options = mysql ? { limit: 53 } : {}"
+    assert_includes install_source, "t.float :float_value, **float_options"
+    assert_includes install_source, 'document_id_options[:collation] = "utf8mb4_bin" if mysql'
+    assert_includes install_source, "t.string :document_id, **document_id_options"
+
+    require "tmpdir"
+    require "generators/active_search_active_record/install/install_generator"
+    require "generators/active_search_active_record/upgrade/upgrade_generator"
+    Dir.mktmpdir("asar-gen-test") do |tmpdir|
+      ActiveSearchActiveRecord::Generators::InstallGenerator.start([], destination_root: tmpdir, quiet: true)
+      install_files = Dir.glob(File.join(tmpdir, "db/migrate/*create_active_search_active_record_tables.rb"))
+      assert_equal 1, install_files.length
+      generated_install = File.read(install_files.first)
+      assert_includes generated_install, "limit: 53"
+      assert_includes generated_install, 'collation] = "utf8mb4_bin"'
+
+      ActiveSearchActiveRecord::Generators::UpgradeGenerator.start([], destination_root: tmpdir, quiet: true)
+      upgrade_files = Dir.glob(File.join(tmpdir, "db/migrate/*upgrade_active_search_active_record_mysql_float_and_document_id.rb"))
+      assert_equal 1, upgrade_files.length
+      generated_upgrade = File.read(upgrade_files.first)
+      assert_includes generated_upgrade, "FLOAT_DOUBLE_LIMIT = 53"
+      assert_includes generated_upgrade, 'TARGET_COLLATION = "utf8mb4_bin"'
+    end
+  end
+
+  test "mysql float and document_id upgrade migration converts MySQL columns idempotently and is a no-op elsewhere (S1, S2)" do
+    connection = ActiveRecord::Base.connection
+    migration_class = load_mysql_float_doc_id_migration_class
+
+    if connection.adapter_name.match?(/mysql/i)
+      verify_mysql_float_and_doc_id_upgrade(connection, migration_class)
+    else
+      before_doc_id = connection.columns(:active_search_ar_documents).find { |col| col.name == "document_id" }
+      before_float = connection.columns(:active_search_ar_field_values).find { |col| col.name == "float_value" }
+
+      run_migration(:up, migration_class)
+      run_migration(:down, migration_class)
+      connection.schema_cache.clear!
+
+      after_doc_id = connection.columns(:active_search_ar_documents).find { |col| col.name == "document_id" }
+      after_float = connection.columns(:active_search_ar_field_values).find { |col| col.name == "float_value" }
+      assert_equal before_doc_id.type, after_doc_id.type
+      if before_doc_id.collation.nil?
+        assert_nil after_doc_id.collation
+      else
+        assert_equal before_doc_id.collation, after_doc_id.collation
+      end
+      assert_equal before_float.type, after_float.type
+      if before_float.limit.nil?
+        assert_nil after_float.limit
+      else
+        assert_equal before_float.limit, after_float.limit
+      end
+    end
+  end
+
+  test "mysql float and document_id upgrade migration emits expected MySQL change_column calls idempotently (S1, S2)" do
+    migration_class = load_mysql_float_doc_id_migration_class
+    col_struct = Struct.new(:name, :limit, :null, :collation, :sql_type)
+    change_calls = []
+    state = {
+      document_id: col_struct.new("document_id", 255, false, "utf8mb4_0900_ai_ci", "varchar(255)"),
+      float_value: col_struct.new("float_value", 24, true, nil, "float")
+    }
+
+    fake_conn = Object.new
+    fake_conn.define_singleton_method(:adapter_name) { "Mysql2" }
+    fake_conn.define_singleton_method(:table_exists?) { |_table| true }
+    fake_conn.define_singleton_method(:data_source_exists?) { |_table| true }
+    fake_conn.define_singleton_method(:columns) do |table|
+      case table
+      when :active_search_ar_documents then [ state[:document_id] ]
+      when :active_search_ar_field_values then [ state[:float_value] ]
+      else []
+      end
+    end
+
+    migration = migration_class.new
+    migration.define_singleton_method(:connection) { fake_conn }
+    migration.define_singleton_method(:table_exists?) { |_table| true }
+    migration.define_singleton_method(:change_column) do |table, column, type, **opts|
+      change_calls << [ table, column, type, opts ]
+      if table == :active_search_ar_documents && column == :document_id
+        state[:document_id] = col_struct.new("document_id", opts[:limit], opts[:null], opts[:collation], "varchar(#{opts[:limit]})")
+      elsif table == :active_search_ar_field_values && column == :float_value
+        state[:float_value] = col_struct.new("float_value", opts[:limit], opts[:null], nil, "double")
+      end
+    end
+
+    migration.up
+    assert_equal [
+      [ :active_search_ar_documents, :document_id, :string, { null: false, collation: "utf8mb4_bin", limit: 255 } ],
+      [ :active_search_ar_field_values, :float_value, :float, { limit: 53, null: true } ]
+    ], change_calls
+
+    # Second run is a clean idempotent no-op.
+    change_calls.clear
+    migration.up
+    assert_empty change_calls
+
+    # Also skip if sql_type is already double even when limit is nil.
+    state[:float_value] = col_struct.new("float_value", nil, true, nil, "double")
+    migration.up
+    assert_empty change_calls
+
+    # Down is irreversible on MySQL.
+    assert_raises(ActiveRecord::IrreversibleMigration) { migration.down }
+  end
+
   private
 
   def column_for(connection, table, column)
@@ -337,6 +456,76 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
       TOPLEVEL_BINDING.eval(File.read(SCHEMA_TEMPLATE_PATH), SCHEMA_TEMPLATE_PATH)
     end
     UpgradeActiveSearchActiveRecordSchema
+  end
+
+  def load_mysql_float_doc_id_migration_class
+    unless defined?(UpgradeActiveSearchActiveRecordMysqlFloatAndDocumentId)
+      TOPLEVEL_BINDING.eval(File.read(MYSQL_FLOAT_DOC_ID_TEMPLATE_PATH), MYSQL_FLOAT_DOC_ID_TEMPLATE_PATH)
+    end
+    UpgradeActiveSearchActiveRecordMysqlFloatAndDocumentId
+  end
+
+  def verify_mysql_float_and_doc_id_upgrade(connection, migration_class)
+    float_index = define_index(:upgrade_mysql_float_docs) do
+      text :title
+      float :price
+    end
+    doc_col = connection.columns(:active_search_ar_documents).find { |col| col.name == "document_id" }
+    float_col = connection.columns(:active_search_ar_field_values).find { |col| col.name == "float_value" }
+
+    connection.change_column :active_search_ar_documents, :document_id, :string,
+      null: false, limit: doc_col.limit, collation: "utf8mb4_0900_ai_ci"
+    connection.change_column :active_search_ar_field_values, :float_value, :float,
+      limit: 24, null: float_col.null
+    connection.schema_cache.clear!
+
+    # Confirm legacy collation triggers a clear AdapterError wrapping StatementInvalid instead of KeyError.
+    @adapter.add(float_index, document(id: "abc", data: { title: "lower", price: 19.99 }, definition: float_index.definition))
+    collision_error = assert_raises(ActiveSearch::AdapterError) do
+      @adapter.add(float_index, document(id: "ABC", data: { title: "upper", price: 0.1 }, definition: float_index.definition))
+    end
+    assert_instance_of ActiveRecord::StatementInvalid, collision_error.cause
+    assert_match(/utf8mb4_bin/, collision_error.message)
+
+    # Confirm 32-bit float loses precision on 19.99 before upgrade.
+    eq_before = @adapter.search(float_index, ActiveSearch::QueryContext.new(
+      conditions: ActiveSearch::Conditions.new([
+        ActiveSearch::Conditions::Condition.new(field: :price, value: 19.99)
+      ])
+    ))
+    assert_equal 0, eq_before[:total]
+
+    run_migration(:up, migration_class)
+    connection.schema_cache.clear!
+    upgraded_doc_col = connection.columns(:active_search_ar_documents).find { |col| col.name == "document_id" }
+    upgraded_float_col = connection.columns(:active_search_ar_field_values).find { |col| col.name == "float_value" }
+    assert_equal "utf8mb4_bin", upgraded_doc_col.collation
+    assert_equal 53, upgraded_float_col.limit
+
+    # Idempotent second run.
+    run_migration(:up, migration_class)
+    connection.schema_cache.clear!
+    assert_equal "utf8mb4_bin", connection.columns(:active_search_ar_documents).find { |col| col.name == "document_id" }.collation
+    assert_equal 53, connection.columns(:active_search_ar_field_values).find { |col| col.name == "float_value" }.limit
+
+    # Case-distinct document IDs and 64-bit floats now work accurately.
+    @adapter.add(float_index, document(id: "ABC", data: { title: "upper", price: 19.99 }, definition: float_index.definition))
+    eq_after = @adapter.search(float_index, ActiveSearch::QueryContext.new(
+      conditions: ActiveSearch::Conditions.new([
+        ActiveSearch::Conditions::Condition.new(field: :price, value: 19.99)
+      ])
+    ))
+    assert_equal [ "ABC" ], eq_after[:results].map { |row| row[:id] }
+
+    assert_raises(ActiveRecord::IrreversibleMigration) { run_migration(:down, migration_class) }
+  ensure
+    doc_col = connection.columns(:active_search_ar_documents).find { |col| col.name == "document_id" }
+    float_col = connection.columns(:active_search_ar_field_values).find { |col| col.name == "float_value" }
+    connection.change_column :active_search_ar_documents, :document_id, :string,
+      null: false, limit: doc_col&.limit, collation: "utf8mb4_bin"
+    connection.change_column :active_search_ar_field_values, :float_value, :float,
+      limit: 53, null: float_col&.null
+    connection.schema_cache.clear!
   end
 
   def run_migration(direction, migration_class = @migration_class)

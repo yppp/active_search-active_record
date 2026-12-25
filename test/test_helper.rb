@@ -42,10 +42,13 @@ def define_asar_test_schema!
   ActiveRecord::Schema.define do
     mysql = connection.adapter_name.match?(/mysql/i)
     text_options = mysql ? { limit: 16_777_215 } : {}
+    float_options = mysql ? { limit: 53 } : {}
 
     create_table :active_search_ar_documents, force: true do |t|
       t.string :index_name, null: false
-      t.string :document_id, null: false
+      document_id_options = { null: false }
+      document_id_options[:collation] = "utf8mb4_bin" if mysql
+      t.string :document_id, **document_id_options
       t.text :fields_json, **text_options
       t.text :field_lengths_json, **text_options
       t.timestamps
@@ -77,7 +80,7 @@ def define_asar_test_schema!
       t.string :value_type, null: false
       t.string :string_value
       t.bigint :integer_value
-      t.float :float_value
+      t.float :float_value, **float_options
       t.boolean :boolean_value
       t.date :date_value
       t.datetime :datetime_value

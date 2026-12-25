@@ -1,0 +1,44 @@
+class UpgradeActiveSearchActiveRecordMysqlFloatAndDocumentId < ActiveRecord::Migration[8.1]
+  TARGET_COLLATION = "utf8mb4_bin"
+  FLOAT_DOUBLE_LIMIT = 53
+
+  def up
+    return unless connection.adapter_name.match?(/mysql/i)
+
+    upgrade_document_id_collation
+    upgrade_float_value_precision
+  end
+
+  def down
+    return unless connection.adapter_name.match?(/mysql/i)
+
+    raise ActiveRecord::IrreversibleMigration,
+      "Cannot safely revert active_search_ar_documents.document_id from #{TARGET_COLLATION} " \
+      "or active_search_ar_field_values.float_value from 64-bit double: " \
+      "prior settings are unknown and case-distinct document IDs may collide or floats may lose precision."
+  end
+
+  private
+
+  def upgrade_document_id_collation
+    return unless table_exists?(:active_search_ar_documents)
+
+    column = connection.columns(:active_search_ar_documents).find { |col| col.name == "document_id" }
+    return if column.nil? || column.collation == TARGET_COLLATION
+
+    options = { null: false, collation: TARGET_COLLATION }
+    options[:limit] = column.limit if column.limit
+    change_column :active_search_ar_documents, :document_id, :string, **options
+  end
+
+  def upgrade_float_value_precision
+    return unless table_exists?(:active_search_ar_field_values)
+
+    column = connection.columns(:active_search_ar_field_values).find { |col| col.name == "float_value" }
+    return if column.nil?
+    return if column.limit && column.limit >= FLOAT_DOUBLE_LIMIT
+    return if column.respond_to?(:sql_type) && column.sql_type.to_s.match?(/\Adouble/i)
+
+    change_column :active_search_ar_field_values, :float_value, :float, limit: FLOAT_DOUBLE_LIMIT, null: column.null
+  end
+end

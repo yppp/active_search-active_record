@@ -104,6 +104,28 @@ class BulkWriteTest < ActiveSearchActiveRecordTest
     @adapter.singleton_class.remove_method(:lock_document_rows) if @adapter.singleton_class.method_defined?(:lock_document_rows, false)
   end
 
+  test "replace_documents raises StatementInvalid wrapped in AdapterError on document_id collation collision instead of KeyError (S2)" do
+    upsert_called = false
+    @adapter.define_singleton_method(:lock_document_rows) do |_index_name, _doc_ids|
+      [ [ 42, "abc", "{}" ] ]
+    end
+    @adapter.define_singleton_method(:upsert_documents) do |_payloads|
+      upsert_called = true
+    end
+
+    error = assert_raises(ActiveSearch::AdapterError) do
+      @adapter.add(@index, document("ABC", { title: "Upper", content: "Collision" }))
+    end
+    assert_instance_of ActiveRecord::StatementInvalid, error.cause
+    assert_match(/document_id/, error.message)
+    assert_match(/utf8mb4_bin/, error.message)
+    assert_match(/locked abc/, error.message)
+    refute upsert_called, "Expected collision check to abort before upsert_documents"
+  ensure
+    @adapter.singleton_class.remove_method(:lock_document_rows) if @adapter.singleton_class.method_defined?(:lock_document_rows, false)
+    @adapter.singleton_class.remove_method(:upsert_documents) if @adapter.singleton_class.method_defined?(:upsert_documents, false)
+  end
+
   test "lock_document_rows locks in global id order across chunks (F11)" do
     # Insert so document_id order ("a".."f") is reversed relative to integer primary key id order.
     %w[f e d c b a].each do |doc_id|

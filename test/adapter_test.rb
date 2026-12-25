@@ -207,6 +207,47 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal %w[1 2], by_multiple_scalar_write[:results].map { |row| row[:id] }.sort
   end
 
+  test "float equality, range, and sort preserve double precision (S1)" do
+    index_document("f1", title: "small", price: 0.1)
+    index_document("f2", title: "price", price: 19.99)
+    index_document("f3", title: "large", price: 123_456.78)
+
+    [ [ "f1", 0.1 ], [ "f2", 19.99 ], [ "f3", 123_456.78 ] ].each do |expected_id, value|
+      eq_res = search(nil, conditions: ActiveSearch::Conditions.new([
+        ActiveSearch::Conditions::Condition.new(field: :price, value: value)
+      ]))
+      assert_equal [ expected_id ], eq_res[:results].map { |row| row[:id] }, "expected exact match for #{value}"
+      assert_equal value, eq_res[:results].first[:fields][:price]
+    end
+
+    ge_res = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :price, value: 19.99..)
+    ]), sort: [ { price: :asc } ])
+    assert_equal %w[f2 f3], ge_res[:results].map { |row| row[:id] }
+
+    le_res = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :price, value: ..0.1)
+    ]))
+    assert_equal [ "f1" ], le_res[:results].map { |row| row[:id] }
+  end
+
+  test "case-distinct document_id values do not collide (S2)" do
+    index_document("abc", title: "lower doc", price: 1.0)
+    index_document("ABC", title: "upper doc", price: 2.0)
+
+    all_ids = search(nil)[:results].map { |row| row[:id] }.sort
+    assert_equal %w[ABC abc], all_ids
+    assert_equal [ "abc" ], search("lower")[:results].map { |row| row[:id] }
+    assert_equal [ "ABC" ], search("upper")[:results].map { |row| row[:id] }
+
+    index_document("ABC", title: "upper updated", price: 3.0)
+    assert_equal [ "abc" ], search("lower")[:results].map { |row| row[:id] }
+    assert_equal [ "ABC" ], search("updated")[:results].map { |row| row[:id] }
+
+    @adapter.remove(@index, "ABC")
+    assert_equal [ "abc" ], search(nil)[:results].map { |row| row[:id] }
+  end
+
   test "sub-microsecond datetime equality and range filters truncate consistently with storage (V3)" do
     t_nano = Time.utc(2026, 3, 1, 12, 0, 0, Rational(123_456_789, 1000))
     t_high_nano = Time.utc(2026, 3, 1, 12, 0, 0, Rational(123_456_999, 1000))
