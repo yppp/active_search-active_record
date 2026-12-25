@@ -69,6 +69,31 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal [ "1" ], single_chunk_or[:results].map { |row| row[:id] }
   end
 
+  test "Unicode whitespace separates clauses for OR, prefix, phrase, and blank queries (V1)" do
+    index_document("1", title: "全文", content: "ruby")
+    index_document("2", title: "検索", content: "python")
+    index_document("3", title: "programming", content: "python")
+    index_document("4", title: "全文 検索", content: "guide")
+
+    [ "\u3000", "\u00A0", "\u2003" ].each do |space|
+      or_response = search("全文#{space}検索", operator: :or)
+      assert_equal %w[1 2 4], or_response[:results].map { |row| row[:id] }.sort,
+        "expected OR matches with #{space.inspect}"
+
+      prefix_response = search("prog*#{space}python")
+      assert_equal [ "3" ], prefix_response[:results].map { |row| row[:id] },
+        "expected prefix match with #{space.inspect}"
+
+      phrase_response = search("\"全文#{space}検索\"")
+      assert_equal [ "4" ], phrase_response[:results].map { |row| row[:id] },
+        "expected phrase match with #{space.inspect}"
+
+      blank_response = search(space)
+      assert_equal 4, blank_response[:total],
+        "expected filter-only scan for whitespace query #{space.inspect}"
+    end
+  end
+
   test "searches a single kanji" do
     index_document("1", title: "全文検索", content: "検索")
     assert_equal 1, search("検")[:total]

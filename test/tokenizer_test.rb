@@ -227,4 +227,39 @@ class TokenizerTest < ActiveSearchActiveRecordTest
     assert parser.parse("x\u0301*").first.prefix
     assert parser.parse("葛\u{E0100}*").first.prefix
   end
+
+  test "query parser splits on Unicode whitespace consistently with tokenizer" do
+    parser = ActiveSearchActiveRecord::QueryParser.new
+
+    [ "\u3000", "\u00A0", "\u2003" ].each do |space|
+      clauses = parser.parse("全文#{space}検索")
+      assert_equal 2, clauses.length, "expected 2 clauses for #{space.inspect}"
+      assert_equal [ [ "全文" ], [ "検索" ] ], clauses.map(&:terms)
+
+      prefix_clauses = parser.parse("prog*#{space}python")
+      assert_equal 2, prefix_clauses.length, "expected 2 prefix clauses for #{space.inspect}"
+      assert prefix_clauses.first.prefix
+      assert_equal [ "prog" ], prefix_clauses.first.terms
+      refute prefix_clauses.last.prefix
+      assert_equal [ "python" ], prefix_clauses.last.terms
+
+      trailing_prefix = parser.parse("prog*#{space}")
+      assert_equal 1, trailing_prefix.length
+      assert trailing_prefix.first.prefix
+      assert_equal [ "prog" ], trailing_prefix.first.terms
+
+      phrase = parser.parse("\"全文#{space}検索\"")
+      assert_equal 1, phrase.length
+      assert phrase.first.phrase
+      assert_equal %w[全文 検索], phrase.first.terms
+      assert_equal [ 0, 2 ], phrase.first.positions
+
+      between_quotes = parser.parse("\"alpha beta\"#{space}\"gamma delta\"")
+      assert_equal 2, between_quotes.length
+      assert between_quotes.all?(&:phrase)
+      assert_equal [ %w[alpha beta], %w[gamma delta] ], between_quotes.map(&:terms)
+
+      assert_empty parser.parse(space)
+    end
+  end
 end

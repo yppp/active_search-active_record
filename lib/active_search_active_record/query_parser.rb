@@ -27,7 +27,7 @@ module ActiveSearchActiveRecord
         " "
       end
 
-      remaining.split(/\s+/).reject(&:empty?).each do |raw|
+      remaining.split(/[[:space:]]+/).reject(&:empty?).each do |raw|
         if raw.end_with?("*")
           stripped = raw.sub(/\*+\z/, "")
           units = ActiveSearchActiveRecord::Tokenizer.query_units(stripped)
