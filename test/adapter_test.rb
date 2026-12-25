@@ -640,6 +640,47 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_includes halfwidth.first[:highlights][:content], "<mark>ｶ\uFF9E</mark>"
   end
 
+  test "highlighting does not over-join U+0E33, U+0EB3, U+FF9E, or U+FF9F onto preceding characters (V2)" do
+    opts = ActiveSearch::Highlighting::Options.new(true)
+    index_document("1", title: "ruby\uFF9E guide", content: "日本語\uFF9E テスト")
+    index_document("2", title: "ruby\uFF9F guide", content: "日本語\u0E33 テスト")
+    index_document("3", title: "hello \u0E33 world", content: "日本語\u0EB3 テスト")
+    index_document("4", title: "hello \u0EB3 world", content: "alpha beta \u0E33 gamma")
+    index_document("5", title: "ﾊ\uFF9F ん か\uFF9E い", content: "guide")
+
+    assert_equal "<mark>ruby</mark>\uFF9E guide",
+      search("ruby", highlight_opts: opts)[:results].find { |r| r[:id] == "1" }[:highlights][:title]
+    assert_equal "<mark>ruby</mark>\uFF9F guide",
+      search("ruby", highlight_opts: opts)[:results].find { |r| r[:id] == "2" }[:highlights][:title]
+    assert_equal "<mark>日本語</mark>\uFF9E テスト",
+      search("日本語", highlight_opts: opts)[:results].find { |r| r[:id] == "1" }[:highlights][:content]
+    assert_equal "<mark>日本語</mark>\u0E33 テスト",
+      search("日本語", highlight_opts: opts)[:results].find { |r| r[:id] == "2" }[:highlights][:content]
+    assert_equal "日本語<mark>\u0E33</mark> テスト",
+      search("\u0E32", highlight_opts: opts)[:results].find { |r| r[:id] == "2" }[:highlights][:content]
+    assert_equal "hello <mark>\u0E33</mark> world",
+      search("\u0E32", highlight_opts: opts)[:results].find { |r| r[:id] == "3" }[:highlights][:title]
+    assert_equal "hello <mark>\u0EB3</mark> world",
+      search("\u0EB2", highlight_opts: opts)[:results].find { |r| r[:id] == "4" }[:highlights][:title]
+    assert_equal "<mark>日本語</mark>\u0EB3 テスト",
+      search("日本語", highlight_opts: opts)[:results].find { |r| r[:id] == "3" }[:highlights][:content]
+
+    # Composable halfwidth/hiragana dakuten and handakuten still merge accurately.
+    assert_equal "<mark>ﾊ\uFF9F</mark> ん <mark>か\uFF9E</mark> い",
+      search("パ が", highlight_opts: opts)[:results].find { |r| r[:id] == "5" }[:highlights][:title]
+
+    # word_snippet must never emit empty <mark></mark>.
+    snippet_opts = ActiveSearch::Highlighting::Options.new(content: { snippet: { words: 1 } })
+    snippet = search("\u0E32", highlight_opts: snippet_opts)[:results].find { |r| r[:id] == "4" }[:highlights][:content]
+    refute_includes snippet, "<mark></mark>"
+    assert_equal "... <mark>\u0E33</mark> ...", snippet
+
+    open_marker = ActiveSearch::Highlighting::STORE_OPEN_MARKER
+    close_marker = ActiveSearch::Highlighting::STORE_CLOSE_MARKER
+    forced_split = @adapter.send(:word_snippet, "alpha beta#{open_marker} #{close_marker}gamma delta", 1)
+    refute_includes forced_split, "#{open_marker}#{close_marker}"
+  end
+
   test "highlighting does not partially mark hyphenated, dotted, or underscored tokens" do
     opts = ActiveSearch::Highlighting::Options.new(true)
     index_document("1", title: "foo-bar foo.bar foo_bar foo", content: "foo-bar")

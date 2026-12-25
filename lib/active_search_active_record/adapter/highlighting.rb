@@ -205,7 +205,7 @@ module ActiveSearchActiveRecord
           end
         end
         balanced << close_marker if in_mark
-        balanced
+        balanced.gsub("#{open_marker}#{close_marker}", "")
       end
 
       def mark_matches(text, terms, term_positions: nil, start_position: 0)
@@ -270,7 +270,22 @@ module ActiveSearchActiveRecord
         result
       end
 
-      NFKC_JOIN_NEXT = /\A[\p{M}\uFF9E\uFF9F]/
+      COMBINING_MARK_START = /\A\p{M}/
+      # NFKC-normalized bases that canonically compose with U+3099 (dakuten) / U+309A (handakuten).
+      # Keeps halfwidth U+FF9E/U+FF9F joining only composable kana, while preventing non-mark
+      # characters whose NFKC starts with a mark (U+0E33, U+0EB3, U+FF9E, U+FF9F) from merging
+      # into preceding ASCII, CJK, or whitespace characters.
+      DAKUTEN_BASES = [
+        0x3046, 0x304B, 0x304D, 0x304F, 0x3051, 0x3053, 0x3055, 0x3057, 0x3059, 0x305B, 0x305D,
+        0x305F, 0x3061, 0x3064, 0x3066, 0x3068, 0x306F, 0x3072, 0x3075, 0x3078, 0x307B, 0x309D,
+        0x30A6, 0x30AB, 0x30AD, 0x30AF, 0x30B1, 0x30B3, 0x30B5, 0x30B7, 0x30B9, 0x30BB, 0x30BD,
+        0x30BF, 0x30C1, 0x30C4, 0x30C6, 0x30C8, 0x30CF, 0x30D2, 0x30D5, 0x30D8, 0x30DB, 0x30EF,
+        0x30F0, 0x30F1, 0x30F2, 0x30FD
+      ].to_set.freeze
+      HANDAKUTEN_BASES = [
+        0x306F, 0x3072, 0x3075, 0x3078, 0x307B,
+        0x30CF, 0x30D2, 0x30D5, 0x30D8, 0x30DB
+      ].to_set.freeze
 
       def normalize_with_offsets(text)
         normalized = +""
@@ -306,11 +321,15 @@ module ActiveSearchActiveRecord
       end
 
       def nfkc_joins_previous?(prev_ord, cluster, cluster_nfkc)
-        return true if NFKC_JOIN_NEXT.match?(cluster) || NFKC_JOIN_NEXT.match?(cluster_nfkc)
+        return true if COMBINING_MARK_START.match?(cluster)
         return false if prev_ord.nil? || cluster_nfkc.empty?
 
         curr_ord = cluster_nfkc[0].ord
-        if (0x1100..0x1112).include?(prev_ord)
+        if curr_ord == 0x3099
+          DAKUTEN_BASES.include?(prev_ord)
+        elsif curr_ord == 0x309A
+          HANDAKUTEN_BASES.include?(prev_ord)
+        elsif (0x1100..0x1112).include?(prev_ord)
           (0x1161..0x1175).include?(curr_ord)
         elsif (0xAC00..0xD7A3).include?(prev_ord) && ((prev_ord - 0xAC00) % 28).zero?
           (0x11A8..0x11C2).include?(curr_ord)
