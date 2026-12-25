@@ -427,9 +427,24 @@ or known constraints, not bugs:
 
 ### Database compatibility and concurrency caveats
 
-- **Untested databases and deployments**: CI and multi-connection concurrency
-  tests run on SQLite, PostgreSQL 16, and MySQL 8; MariaDB, older
-  PostgreSQL/MySQL versions, and multi-process deployments are not tested.
+- **Tested databases and caveats**: CI runs across Ruby `3.2`–`4.0` on SQLite,
+  PostgreSQL 16, and MySQL 8, and on Ruby `4.0` on PostgreSQL 14, PostgreSQL 15,
+  MariaDB 10.11, and MariaDB 11.4. Release `0.2.3` was empirically verified on
+  Ruby `4.0.10` / Active Record `8.1.4.1` against PostgreSQL 14.25, PostgreSQL
+  15.20, MySQL 8.0.29 (oldest arm64 `8.0.x` image), MariaDB 11.4.14, and
+  MariaDB 10.11.20 (with `innodb_snapshot_isolation=OFF`, the default on
+  10.11/11.4). Untested: MySQL 5.7, MySQL 8.0.0–8.0.28, PostgreSQL ≤ 13,
+  MariaDB ≤ 10.10 and 11.6+, and multi-process deployments.
+- **MariaDB `innodb_snapshot_isolation=ON` outer-transaction error 1020**:
+  when `innodb_snapshot_isolation=ON` (opt-in on MariaDB 10.11/11.4, default in
+  11.6+), concurrent writes inside a caller's outer transaction that already
+  holds a read snapshot abort the entire transaction with MariaDB error 1020
+  (`ER_CHECKREAD`: `Record has changed since last read`), destroying Rails'
+  savepoint. Active Record raises this as `ActiveRecord::StatementInvalid`
+  rather than `ActiveRecord::Deadlocked`, so `with_write_retry` cannot retry
+  it. This is in the same family as the PostgreSQL outer-transaction deadlock
+  caveat below; top-level writes (the normal `after_commit` / direct
+  `adapter.add` path) are unaffected. MariaDB 11.6+ itself is not tested.
 - **MySQL `REPEATABLE-READ` stale delta caveat**: `term_ids_for` re-reads
   missing terms with a locking read and `document_frequency` updates use
   incremental SQL deltas sorted by `term_id`, but calling the adapter inside an
