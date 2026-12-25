@@ -2,7 +2,7 @@
 
 All notable changes to `active_search-active_record` are documented in this file.
 
-## Unreleased
+## 0.2.3 (alpha) - 2026-12-25
 
 ### Fixes
 
@@ -11,12 +11,13 @@ All notable changes to `active_search-active_record` are documented in this file
   space (`U+3000`), NBSP (`U+00A0`), and other Unicode whitespace separate
   clauses consistently with `Tokenizer` and ActiveSupport `present?`, preserving
   `operator: :or` semantics and trailing-`*` prefix detection.
-- **Over-eager NFKC cluster merging in `Adapter::Highlighting`**: checked raw
-  `cluster` for combining marks and restricted halfwidth dakuten/handakuten
-  (`U+FF9E`/`U+FF9F`) merging to composable kana bases so `U+0E33` (`ำ`),
-  `U+0EB3` (`ຳ`), `U+FF9E` (`ﾞ`), and `U+FF9F` (`ﾟ`) no longer merge into
-  preceding ASCII, CJK, or whitespace characters; also stripped empty marker
-  pairs in `balance_markers` so `word_snippet` never emits empty
+- **Over-eager NFKC cluster merging in `Adapter::Highlighting`**: split
+  `U+0E33` (`ำ`), `U+0EB3` (`ຳ`), `U+FF9E` (`ﾞ`), and `U+FF9F` (`ﾟ`) out of
+  Ruby's `\X` grapheme clusters before applying NFKC join rules, checked raw
+  `cluster` for combining marks, and restricted halfwidth dakuten/handakuten
+  (`U+FF9E`/`U+FF9F`) merging to composable kana bases so they no longer merge
+  into preceding ASCII, CJK, whitespace, or emoji characters; also stripped
+  empty marker pairs in `balance_markers` so `word_snippet` never emits empty
   `<mark></mark>`.
 - **Sub-microsecond `datetime` equality and range filtering**: truncated
   `Time`/`DateTime` (including `ActiveSupport::TimeWithZone`) values to
