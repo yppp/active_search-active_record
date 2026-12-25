@@ -42,10 +42,13 @@ bin/rails db:migrate
 ```
 
 On MySQL, fresh installs created by the install generator automatically set
-`collation: "utf8mb4_bin"` on `active_search_ar_terms.term` (so kana and
-accented variants such as `か`/`が` and `café`/`cafe` do not collide in the
-unique term index) and `limit: 16_777_215` (`MEDIUMTEXT`) on `fields_json`,
-`field_lengths_json`, and `positions_json`.
+`collation: "utf8mb4_bin"` on both `active_search_ar_documents.document_id` (so
+case-distinct IDs such as `"abc"` and `"ABC"` do not collide) and
+`active_search_ar_terms.term` (so kana and accented variants such as `か`/`が`
+and `café`/`cafe` do not collide in the unique term index), `limit: 53`
+(`DOUBLE`) on `active_search_ar_field_values.float_value` (matching SQLite and
+PostgreSQL 64-bit floats), and `limit: 16_777_215` (`MEDIUMTEXT`) on
+`fields_json`, `field_lengths_json`, and `positions_json`.
 
 ### Upgrading from 0.1.0
 
@@ -58,7 +61,7 @@ bin/rails generate active_search_active_record:upgrade
 bin/rails db:migrate
 ```
 
-The upgrade generator emits two idempotent migrations:
+The upgrade generator emits three idempotent migrations:
 
 - `UpgradeActiveSearchActiveRecordSchema` replaces the six typed
   `active_search_ar_field_values` indexes with `[document_row_id, field]`,
@@ -73,6 +76,11 @@ The upgrade generator emits two idempotent migrations:
 - `UseUtf8mb4BinCollationForActiveSearchArTerms` converts MySQL
   `active_search_ar_terms.term` to `utf8mb4_bin` if not already set (no-op on
   SQLite and PostgreSQL; irreversible on `down`).
+- `UpgradeActiveSearchActiveRecordMysqlFloatAndDocumentId` converts MySQL
+  `active_search_ar_documents.document_id` to `utf8mb4_bin` and widens
+  `active_search_ar_field_values.float_value` from 32-bit `float(24)` to 64-bit
+  `double` (`limit: 53`) if not already set (no-op on SQLite and PostgreSQL;
+  irreversible on `down`).
 
 No reindex is required for the schema changes (reindex only if fixing prior
 MySQL collation collisions).
@@ -190,7 +198,8 @@ their field values.
 
 ## Query syntax
 
-The default operator is AND across whitespace-separated clauses. Within a
+The default operator is AND across Unicode whitespace-separated clauses
+(including fullwidth space `U+3000` and NBSP `U+00A0`). Within a
 single unquoted multi-term chunk (such as a CJK run of two or more characters
 or punctuation-split text like `ruby/rails`), every term is required;
 `operator: :or` applies between clauses, not inside a chunk:
@@ -437,13 +446,15 @@ or known constraints, not bugs:
   tokens fail in strict mode; `fields_json`, `field_lengths_json`, and
   `positions_json` use `MEDIUMTEXT` (~16 MB) on fresh installs and after
   running `active_search_active_record:upgrade` (wider payloads require
-  `LONGTEXT`). Fresh installs set `collation: "utf8mb4_bin"` on
-  `active_search_ar_terms.term`; older `0.1.0` installs using
-  `utf8mb4_0900_ai_ci` should run `bin/rails generate
-  active_search_active_record:upgrade` and migrate (reindex if collisions
-  occurred). The generated `UseUtf8mb4BinCollationForActiveSearchArTerms`
-  migration is idempotent, irreversible on `down`, and a no-op on
-  SQLite/PostgreSQL.
+  `LONGTEXT`). Fresh installs set `collation: "utf8mb4_bin"` on both
+  `active_search_ar_documents.document_id` and `active_search_ar_terms.term`
+  and `limit: 53` (`DOUBLE`) on `active_search_ar_field_values.float_value`;
+  older installs using `utf8mb4_0900_ai_ci` or 32-bit `float(24)` should run
+  `bin/rails generate active_search_active_record:upgrade` and migrate (reindex
+  if collisions occurred). The generated
+  `UseUtf8mb4BinCollationForActiveSearchArTerms` and
+  `UpgradeActiveSearchActiveRecordMysqlFloatAndDocumentId` migrations are
+  idempotent, irreversible on `down`, and no-ops on SQLite/PostgreSQL.
 - **SQLite write contention and timeouts**: configure a connection `timeout`
   (Rails defaults to 5000 ms) for concurrent writers. Separate from
   `MAX_WRITE_RETRIES` (3) for `RecordNotUnique`/`Deadlocked`, the adapter

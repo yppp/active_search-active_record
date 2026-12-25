@@ -6,6 +6,34 @@ All notable changes to `active_search-active_record` are documented in this file
 
 ### Fixes
 
+- **Unicode whitespace clause splitting in `QueryParser#parse`**: replaced
+  `remaining.split(/\s+/)` with `remaining.split(/[[:space:]]+/)` so fullwidth
+  space (`U+3000`), NBSP (`U+00A0`), and other Unicode whitespace separate
+  clauses consistently with `Tokenizer` and ActiveSupport `present?`, preserving
+  `operator: :or` semantics and trailing-`*` prefix detection.
+- **Over-eager NFKC cluster merging in `Adapter::Highlighting`**: checked raw
+  `cluster` for combining marks and restricted halfwidth dakuten/handakuten
+  (`U+FF9E`/`U+FF9F`) merging to composable kana bases so `U+0E33` (`ำ`),
+  `U+0EB3` (`ຳ`), `U+FF9E` (`ﾞ`), and `U+FF9F` (`ﾟ`) no longer merge into
+  preceding ASCII, CJK, or whitespace characters; also stripped empty marker
+  pairs in `balance_markers` so `word_snippet` never emits empty
+  `<mark></mark>`.
+- **Sub-microsecond `datetime` equality and range filtering**: truncated
+  `Time`/`DateTime` (including `ActiveSupport::TimeWithZone`) values to
+  microseconds consistently with `datetime(6)` storage and `iso8601(6)`
+  serialization across `Adapter::Writing#field_value_attributes` and
+  `Adapter::QueryBuilding#value_match?` / `range_match?`.
+- **MySQL 64-bit `float_value` (`DOUBLE`) and `utf8mb4_bin` `document_id`**:
+  updated the install generator template and test schema to use `limit: 53`
+  (`DOUBLE`) on `active_search_ar_field_values.float_value` and
+  `collation: "utf8mb4_bin"` on `active_search_ar_documents.document_id` on
+  MySQL, added the idempotent
+  `UpgradeActiveSearchActiveRecordMysqlFloatAndDocumentId` migration to the
+  upgrade generator (no-op on SQLite/PostgreSQL; irreversible on `down`), and
+  updated `Adapter::Writing#replace_documents` to raise an actionable
+  `ActiveRecord::StatementInvalid` (wrapped in `ActiveSearch::AdapterError`)
+  before `upsert_documents` instead of an uncaught `KeyError` when a
+  `document_id` collation collision occurs.
 - **Lock existing postings before computing `document_frequency` deltas under `REPEATABLE READ`**:
   replaced the non-locking `Models::Posting.distinct` read in
   `Adapter::Writing#replace_documents` and `remove_documents` with a locking read
