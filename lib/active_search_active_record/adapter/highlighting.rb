@@ -271,6 +271,11 @@ module ActiveSearchActiveRecord
       end
 
       COMBINING_MARK_START = /\A\p{M}/
+      # Ruby's \X treats U+0E33/U+0EB3 (SpacingMark) and U+FF9E/U+FF9F (Extend) as extending the
+      # preceding grapheme cluster even across ASCII, CJK, whitespace, and emoji. Split them out
+      # before applying NFKC join rules so they only merge onto genuinely composable kana bases.
+      NON_MARK_NFKC_SPECIAL = /[\u0E33\u0EB3\uFF9E\uFF9F]/
+      NON_MARK_NFKC_SPLIT = /#{NON_MARK_NFKC_SPECIAL}|[^\u0E33\u0EB3\uFF9E\uFF9F]+/
       # NFKC-normalized bases that canonically compose with U+3099 (dakuten) / U+309A (handakuten).
       # Keeps halfwidth U+FF9E/U+FF9F joining only composable kana, while preventing non-mark
       # characters whose NFKC starts with a mark (U+0E33, U+0EB3, U+FF9E, U+FF9F) from merging
@@ -294,19 +299,26 @@ module ActiveSearchActiveRecord
         raw_index = 0
         groups = []
 
-        text.scan(/\X/) do |cluster|
-          cluster_len = cluster.length
-          cluster_nfkc = cluster.ascii_only? ? cluster : cluster.unicode_normalize(:nfkc)
-          if !groups.empty? && nfkc_joins_previous?(groups.last[3], cluster, cluster_nfkc)
-            prev = groups.last
-            prev[0] << cluster
-            prev[2] = raw_index + cluster_len
-            prev[3] = composed_tail_ord(prev[3], cluster_nfkc)
+        text.scan(/\X/) do |raw_cluster|
+          parts = if !raw_cluster.ascii_only? && raw_cluster.match?(NON_MARK_NFKC_SPECIAL)
+            raw_cluster.scan(NON_MARK_NFKC_SPLIT)
           else
-            tail_ord = cluster_nfkc.empty? ? nil : cluster_nfkc[-1].ord
-            groups << [ cluster.dup, raw_index, raw_index + cluster_len, tail_ord ]
+            [ raw_cluster ]
           end
-          raw_index += cluster_len
+          parts.each do |cluster|
+            cluster_len = cluster.length
+            cluster_nfkc = cluster.ascii_only? ? cluster : cluster.unicode_normalize(:nfkc)
+            if !groups.empty? && nfkc_joins_previous?(groups.last[3], cluster, cluster_nfkc)
+              prev = groups.last
+              prev[0] << cluster
+              prev[2] = raw_index + cluster_len
+              prev[3] = composed_tail_ord(prev[3], cluster_nfkc)
+            else
+              tail_ord = cluster_nfkc.empty? ? nil : cluster_nfkc[-1].ord
+              groups << [ cluster.dup, raw_index, raw_index + cluster_len, tail_ord ]
+            end
+            raw_index += cluster_len
+          end
         end
 
         groups.each do |raw_chunk, start_offset, end_offset, _tail_ord|

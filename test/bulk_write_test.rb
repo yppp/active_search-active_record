@@ -117,9 +117,9 @@ class BulkWriteTest < ActiveSearchActiveRecordTest
       @adapter.add(@index, document("ABC", { title: "Upper", content: "Collision" }))
     end
     assert_instance_of ActiveRecord::StatementInvalid, error.cause
-    assert_match(/document_id/, error.message)
-    assert_match(/utf8mb4_bin/, error.message)
-    assert_match(/locked abc/, error.message)
+    assert_match(/document_id/, error.cause.message)
+    assert_match(/utf8mb4_bin/, error.cause.message)
+    assert_match(/locked abc/, error.cause.message)
     refute upsert_called, "Expected collision check to abort before upsert_documents"
   ensure
     @adapter.singleton_class.remove_method(:lock_document_rows) if @adapter.singleton_class.method_defined?(:lock_document_rows, false)

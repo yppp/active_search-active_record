@@ -485,7 +485,7 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
       @adapter.add(float_index, document(id: "ABC", data: { title: "upper", price: 0.1 }, definition: float_index.definition))
     end
     assert_instance_of ActiveRecord::StatementInvalid, collision_error.cause
-    assert_match(/utf8mb4_bin/, collision_error.message)
+    assert_match(/utf8mb4_bin/, collision_error.cause.message)
 
     # Confirm 32-bit float loses precision on 19.99 before upgrade.
     eq_before = @adapter.search(float_index, ActiveSearch::QueryContext.new(
