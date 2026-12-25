@@ -480,17 +480,20 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     connection.schema_cache.clear!
 
     # Confirm legacy collation triggers a clear AdapterError wrapping StatementInvalid instead of KeyError.
-    @adapter.add(float_index, document(id: "abc", data: { title: "lower", price: 19.99 }, definition: float_index.definition))
+    # Use a value with >6 significant digits because MySQL 8 text protocol formats FLOAT(24) to FLT_DIG
+    # (6 digits), which masks precision loss for shorter decimals like 19.99 during Ruby-side comparisons.
+    high_precision_float = 123_456.78
+    @adapter.add(float_index, document(id: "abc", data: { title: "lower", price: high_precision_float }, definition: float_index.definition))
     collision_error = assert_raises(ActiveSearch::AdapterError) do
       @adapter.add(float_index, document(id: "ABC", data: { title: "upper", price: 0.1 }, definition: float_index.definition))
     end
     assert_instance_of ActiveRecord::StatementInvalid, collision_error.cause
     assert_match(/utf8mb4_bin/, collision_error.cause.message)
 
-    # Confirm 32-bit float loses precision on 19.99 before upgrade.
+    # Confirm 32-bit float loses precision on 123_456.78 before upgrade.
     eq_before = @adapter.search(float_index, ActiveSearch::QueryContext.new(
       conditions: ActiveSearch::Conditions.new([
-        ActiveSearch::Conditions::Condition.new(field: :price, value: 19.99)
+        ActiveSearch::Conditions::Condition.new(field: :price, value: high_precision_float)
       ])
     ))
     assert_equal 0, eq_before[:total]
@@ -509,10 +512,10 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     assert_equal 53, connection.columns(:active_search_ar_field_values).find { |col| col.name == "float_value" }.limit
 
     # Case-distinct document IDs and 64-bit floats now work accurately.
-    @adapter.add(float_index, document(id: "ABC", data: { title: "upper", price: 19.99 }, definition: float_index.definition))
+    @adapter.add(float_index, document(id: "ABC", data: { title: "upper", price: high_precision_float }, definition: float_index.definition))
     eq_after = @adapter.search(float_index, ActiveSearch::QueryContext.new(
       conditions: ActiveSearch::Conditions.new([
-        ActiveSearch::Conditions::Condition.new(field: :price, value: 19.99)
+        ActiveSearch::Conditions::Condition.new(field: :price, value: high_precision_float)
       ])
     ))
     assert_equal [ "ABC" ], eq_after[:results].map { |row| row[:id] }
