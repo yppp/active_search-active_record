@@ -168,5 +168,15 @@ module ActiveSearchActiveRecord
     def deserialize_fields(json)
       JSON.parse(json).symbolize_keys
     end
+
+    def datetime_value?(value)
+      Time === value || DateTime === value
+    end
+
+    # Match datetime(6) storage and iso8601(6) serialization by truncating to microseconds.
+    def normalize_datetime(value)
+      time = value.to_time
+      Time.at(time.to_i, time.usec, :usec).utc
+    end
   end
 end

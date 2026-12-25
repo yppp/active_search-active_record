@@ -207,6 +207,64 @@ class AdapterTest < ActiveSearchActiveRecordTest
     assert_equal %w[1 2], by_multiple_scalar_write[:results].map { |row| row[:id] }.sort
   end
 
+  test "sub-microsecond datetime equality and range filters truncate consistently with storage (V3)" do
+    t_nano = Time.utc(2026, 3, 1, 12, 0, 0, Rational(123_456_789, 1000))
+    t_high_nano = Time.utc(2026, 3, 1, 12, 0, 0, Rational(123_456_999, 1000))
+    t_trunc = Time.utc(2026, 3, 1, 12, 0, 0, 123_456)
+    t_prev_usec = Time.utc(2026, 3, 1, 12, 0, 0, 123_455)
+    t_next_usec = Time.utc(2026, 3, 1, 12, 0, 0, 123_457)
+    t_pre_epoch = Time.utc(1969, 12, 31, 23, 59, 59, Rational(123_456_789, 1000))
+
+    index_document("dt1", title: "nano", published_at: t_nano, seen_at: [ t_nano ])
+    index_document("dt2", title: "high", published_at: t_high_nano)
+    index_document("dt3", title: "trunc", published_at: t_trunc)
+    index_document("dt4", title: "next", published_at: t_next_usec)
+    index_document("dt5", title: "pre_epoch", published_at: t_pre_epoch)
+
+    eq_nano = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :published_at, value: t_nano)
+    ]))
+    assert_equal %w[dt1 dt2 dt3], eq_nano[:results].map { |row| row[:id] }.sort
+
+    eq_multi = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :seen_at, value: t_nano)
+    ]))
+    assert_equal [ "dt1" ], eq_multi[:results].map { |row| row[:id] }
+
+    eq_pre_epoch = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :published_at, value: t_pre_epoch)
+    ]))
+    assert_equal [ "dt5" ], eq_pre_epoch[:results].map { |row| row[:id] }
+
+    # Non-UTC offset and DateTime compare accurately at microsecond precision.
+    t_offset = t_nano.getlocal("+09:00")
+    eq_offset = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :published_at, value: t_offset)
+    ]))
+    assert_equal %w[dt1 dt2 dt3], eq_offset[:results].map { |row| row[:id] }.sort
+
+    # Inclusive and exclusive range boundaries match truncated storage precision.
+    ge_nano = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :published_at, value: t_nano..)
+    ]))
+    assert_equal %w[dt1 dt2 dt3 dt4], ge_nano[:results].map { |row| row[:id] }.sort
+
+    le_nano = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :published_at, value: ..t_nano)
+    ]))
+    assert_equal %w[dt1 dt2 dt3 dt5], le_nano[:results].map { |row| row[:id] }.sort
+
+    lt_nano = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :published_at, value: ...t_nano)
+    ]))
+    assert_equal [ "dt5" ], lt_nano[:results].map { |row| row[:id] }
+
+    between = search(nil, conditions: ActiveSearch::Conditions.new([
+      ActiveSearch::Conditions::Condition.new(field: :published_at, value: t_prev_usec...t_next_usec)
+    ]))
+    assert_equal %w[dt1 dt2 dt3], between[:results].map { |row| row[:id] }.sort
+  end
+
   test "missing-value filter and reject treat boolean false as present" do
     index_document("1", title: "True doc", featured: true)
     index_document("2", title: "False doc", featured: false)

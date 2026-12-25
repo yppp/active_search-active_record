@@ -439,16 +439,29 @@ module ActiveSearchActiveRecord
           values&.any? { |value| range_match?(value, condition.value) } || false
         else
           expected = Array.wrap(condition.value)
-          values&.any? { |value| expected.any? { |candidate| value == candidate } } || false
+          values&.any? { |value| expected.any? { |candidate| value_match?(value, candidate) } } || false
         end
         matched = true if condition.include_missing? && values.nil?
 
         condition.negated? ? !matched : matched
       end
 
+      def value_match?(value, candidate)
+        if datetime_value?(value) && datetime_value?(candidate)
+          normalize_datetime(value) == normalize_datetime(candidate)
+        else
+          value == candidate
+        end
+      end
+
       def range_match?(value, range)
         lower = range.begin
         upper = range.end
+        if datetime_value?(value)
+          value = normalize_datetime(value)
+          lower = normalize_datetime(lower) if datetime_value?(lower)
+          upper = normalize_datetime(upper) if datetime_value?(upper)
+        end
         return false if lower && value < lower
         return false if upper && (range.exclude_end? ? value >= upper : value > upper)
         true

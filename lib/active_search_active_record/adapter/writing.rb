@@ -508,7 +508,7 @@ module ActiveSearchActiveRecord
         when :float then { float_value: value.to_f }
         when :boolean then { boolean_value: value }
         when :date then { date_value: value.to_date }
-        when :datetime then { datetime_value: value.to_time }
+        when :datetime then { datetime_value: normalize_datetime(value) }
         else raise ArgumentError, "Unsupported filter type: #{type}"
         end
       end
