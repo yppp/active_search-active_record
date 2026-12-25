@@ -38,22 +38,29 @@ def asar_test_database_config
   end
 end
 
+def create_asar_documents_table!(conn = ActiveRecord::Base.connection, force: false)
+  mysql = conn.adapter_name.match?(/mysql/i)
+  text_options = mysql ? { limit: 16_777_215 } : {}
+  document_id_options = { null: false }
+  document_id_options[:collation] = "utf8mb4_bin" if mysql
+
+  conn.create_table :active_search_ar_documents, force: force do |t|
+    t.string :index_name, null: false
+    t.string :document_id, **document_id_options
+    t.text :fields_json, **text_options
+    t.text :field_lengths_json, **text_options
+    t.timestamps
+  end
+  conn.add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
+end
+
 def define_asar_test_schema!
   ActiveRecord::Schema.define do
     mysql = connection.adapter_name.match?(/mysql/i)
     text_options = mysql ? { limit: 16_777_215 } : {}
     float_options = mysql ? { limit: 53 } : {}
 
-    create_table :active_search_ar_documents, force: true do |t|
-      t.string :index_name, null: false
-      document_id_options = { null: false }
-      document_id_options[:collation] = "utf8mb4_bin" if mysql
-      t.string :document_id, **document_id_options
-      t.text :fields_json, **text_options
-      t.text :field_lengths_json, **text_options
-      t.timestamps
-    end
-    add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
+    create_asar_documents_table!(connection, force: true)
 
     create_table :active_search_ar_terms, force: true do |t|
       t.string :index_name, null: false

@@ -385,15 +385,7 @@ class CoverageTest < ActiveSearchActiveRecordTest
     assert_match(/rails generate active_search_active_record:install/, search_error.cause.message)
     assert @adapter.missing_index?(search_error)
   ensure
-    text_options = ActiveRecord::Base.connection.adapter_name.match?(/mysql/i) ? { limit: 16_777_215 } : {}
-    ActiveRecord::Base.connection.create_table :active_search_ar_documents do |t|
-      t.string :index_name, null: false
-      t.string :document_id, null: false
-      t.text :fields_json, **text_options
-      t.text :field_lengths_json, **text_options
-      t.timestamps
-    end
-    ActiveRecord::Base.connection.add_index :active_search_ar_documents, [ :index_name, :document_id ], unique: true
+    create_asar_documents_table! unless ActiveRecord::Base.connection.data_source_exists?(:active_search_ar_documents)
   end
 
   test "write retries on RecordNotUnique inside a savepoint and succeeds" do
