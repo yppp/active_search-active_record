@@ -124,3 +124,90 @@ jobs:
 
       - name: Run test suite
         run: bundle exec rake test
+
+  postgresql-compat:
+    name: PostgreSQL ${{ matrix.pg }} (Ruby 4.0)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [ "14", "15" ]
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_USER: asar
+          POSTGRES_PASSWORD: asar_test_pw
+          POSTGRES_DB: asar_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U asar -d asar_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      ASAR_TEST_DB: postgresql
+      DATABASE_URL: postgresql://asar:asar_test_pw@127.0.0.1:5432/asar_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native database client headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq-dev libmysqlclient-dev
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: false
+
+      - name: Install gems
+        run: bundle install --jobs 4 --retry 3
+
+      - name: Run test suite
+        run: bundle exec rake test
+
+  mariadb:
+    name: MariaDB ${{ matrix.mariadb }} (Ruby 4.0)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mariadb: [ "10.11", "11.4" ]
+    services:
+      mariadb:
+        image: mariadb:${{ matrix.mariadb }}
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: asar_test
+          MARIADB_USER: asar
+          MARIADB_PASSWORD: asar_test_pw
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mariadb -h 127.0.0.1 -u asar -pasar_test_pw -e 'SELECT 1' asar_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ASAR_TEST_DB: mysql2
+      DATABASE_URL: mysql2://asar:asar_test_pw@127.0.0.1:3306/asar_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native database client headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq-dev libmysqlclient-dev
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: false
+
+      - name: Install gems
+        run: bundle install --jobs 4 --retry 3
+
+      - name: Run test suite
+        run: bundle exec rake test
