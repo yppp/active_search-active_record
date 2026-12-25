@@ -2,6 +2,26 @@
 
 All notable changes to `active_search-active_record` are documented in this file.
 
+## Unreleased
+
+### Tests & CI
+
+- **MariaDB 10.11 collation compatibility in `UpgradeMigrationTest`**: select
+  `utf8mb4_0900_ai_ci` when available (preserving existing MySQL 8.0+ and
+  MariaDB 11.4 coverage) and fall back to `utf8mb4_general_ci` when
+  `utf8mb4_0900_ai_ci` is absent (as on MariaDB 10.11).
+- **Expanded CI database matrix**: added Ruby `4.0` jobs for PostgreSQL 14,
+  PostgreSQL 15, MariaDB 10.11, and MariaDB 11.4 alongside the existing 12 jobs
+  (SQLite, PostgreSQL 16, and MySQL 8 across Ruby `3.2`–`4.0`).
+
+### Documentation
+
+- Updated the `README.md` database support matrix and Non-goals caveats to
+  reflect empirical verification of PostgreSQL 14–16, MySQL 8.0+ (measured on
+  8.0.29 and CI's `mysql:8.0`), MariaDB 10.11, and MariaDB 11.4, and documented
+  the MariaDB `innodb_snapshot_isolation=ON` (default in 11.6+)
+  outer-transaction error 1020 caveat.
+
 ## 0.2.3 (alpha) - 2026-12-25
 
 ### Fixes
