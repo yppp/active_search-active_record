@@ -473,8 +473,9 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     doc_col = connection.columns(:active_search_ar_documents).find { |col| col.name == "document_id" }
     float_col = connection.columns(:active_search_ar_field_values).find { |col| col.name == "float_value" }
 
+    legacy_collation = legacy_mysql_collation(connection)
     connection.change_column :active_search_ar_documents, :document_id, :string,
-      null: false, limit: doc_col.limit, collation: "utf8mb4_0900_ai_ci"
+      null: false, limit: doc_col.limit, collation: legacy_collation
     connection.change_column :active_search_ar_field_values, :float_value, :float,
       limit: 24, null: float_col.null
     connection.schema_cache.clear!
@@ -543,11 +544,18 @@ class UpgradeMigrationTest < ActiveSearchActiveRecordTest
     connection.columns(:active_search_ar_terms).find { |col| col.name == "term" }
   end
 
+  def legacy_mysql_collation(connection)
+    %w[utf8mb4_0900_ai_ci utf8mb4_general_ci].find do |collation|
+      connection.select_value("SHOW COLLATION LIKE #{connection.quote(collation)}")
+    end || raise("No suitable case-insensitive utf8mb4 collation found on server")
+  end
+
   def verify_mysql_upgrade(connection)
+    legacy_collation = legacy_mysql_collation(connection)
     connection.change_column :active_search_ar_terms, :term, :string,
-      null: false, limit: term_column(connection).limit, collation: "utf8mb4_0900_ai_ci"
+      null: false, limit: term_column(connection).limit, collation: legacy_collation
     connection.schema_cache.clear!
-    assert_equal "utf8mb4_0900_ai_ci", term_column(connection).collation
+    assert_equal legacy_collation, term_column(connection).collation
 
     # Confirm the legacy collation actually triggers collisions before upgrade.
     @adapter.add(@index, document(id: "old-1", data: { title: "か", content: "café" }, definition: @index.definition))
